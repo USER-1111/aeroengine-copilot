@@ -20,6 +20,7 @@
 
   var CFG_KEY = 'aero.llm.cfg.v1';
   var TIMEOUT_MS = 12000;      // 单次请求上限
+var NARRATE_TIMEOUT_MS = 20000; // 播报请求上限：自动同步宁慢勿断
   var HEALTH_MS = 4000;        // 设置窗里「测试连接」的上限
   var MAX_TOOL_ROUNDS = 8;     // 每轮对话最多执行几批工具
   var HISTORY_TURNS = 6;       // 保留最近 6 轮对话
@@ -554,7 +555,7 @@
     nar.render(formatOfflineNarration(fact), { src: 'offline', calls: ['narrate_state'] });
   }
 
-  // C2：监听 B 派发的 aero:state 事件（只同步本地状态与离线播报，严禁调在线 API）
+  // C2：监听 B 派发的 aero:state 事件（先把本地播报同步成最新读数，再视情况排一次在线讲解）
   function onStateEvent(ev) {
     var detail = ev && ev.detail;
     if (!detail || !detail.state || !detail.result) return;
@@ -564,20 +565,55 @@
     narratorTimer = setTimeout(function () {
       narratorTimer = null;
       refreshNarratorOffline(lastSnapshot);
+      scheduleAutoNarrate();
     }, 60);
   }
 
-  // 只有用户点击会调用在线 API，后台状态同步继续使用本地播报。
-  async function onNarrateRequest() {
+  // 播报窗自动同步：状态停稳 0.9 s 后自动重讲一遍，节流 6 s；离线时只用本地播报
+  var AUTO_NARRATE_SETTLE_MS = 900;
+  var AUTO_NARRATE_MIN_GAP_MS = 6000;
+  var autoNarrateTimer = null;
+  var autoNarrateAt = 0;
+
+  function scheduleAutoNarrate() {
+    var nar = window.AERO_NARRATOR;
+    if (!nar || typeof nar.isOpen !== 'function' || !nar.isOpen()) return;
+    if (!isOnline() || narratorBusy) return;
+    if (autoNarrateTimer) clearTimeout(autoNarrateTimer);
+    autoNarrateTimer = setTimeout(runAutoNarrate, AUTO_NARRATE_SETTLE_MS);
+  }
+
+  function runAutoNarrate() {
+    autoNarrateTimer = null;
+    var nar = window.AERO_NARRATOR;
+    if (!nar || (typeof nar.isOpen === 'function' && !nar.isOpen())) return;
+    if (!isOnline() || narratorBusy) return;
+    // 拖得太密：不丢这次，等间隔够了再补一次
+    var wait = AUTO_NARRATE_MIN_GAP_MS - (Date.now() - autoNarrateAt);
+    if (wait > 0) { autoNarrateTimer = setTimeout(runAutoNarrate, wait); return; }
+    autoNarrateAt = Date.now();
+    requestOnlineNarration(false);
+  }
+
+  // manual=true：用户点「让 AI 讲一下」，失败要给出提示；
+  // manual=false：状态变化触发的自动同步，失败就安静地保留本地播报。
+  async function requestOnlineNarration(manual) {
     var nar = window.AERO_NARRATOR;
     if (!nar || typeof nar.render !== 'function' || narratorBusy) return;
     var fact = buildNarrationFact();
-    if (typeof nar.open === 'function') nar.open();
-    narratorOnlineState = null;
-    if (!isOnline() || !fact.ok) {
-      nar.render(formatOfflineNarration(fact), { src: 'offline', calls: ['narrate_state'] });
+    if (!fact.ok) return;
+    if (manual) {
+      if (typeof nar.open === 'function') nar.open();
+      narratorOnlineState = null;
+    } else if (typeof nar.isOpen === 'function' && !nar.isOpen()) {
       return;
     }
+    if (!isOnline()) {
+      if (manual) nar.render(formatOfflineNarration(fact), { src: 'offline', calls: ['narrate_state'] });
+      return;
+    }
+    var askedAt = lastSnapshot && lastSnapshot.at;
+
     narratorBusy = true;
     if (typeof nar.busy === 'function') nar.busy(true);
 
@@ -590,23 +626,34 @@
     ];
 
     try {
-      var data = await chat(msgs, TIMEOUT_MS, true);
+      var data = await chat(msgs, NARRATE_TIMEOUT_MS, true);
       var current = buildNarrationFact();
       var text = readNarrationText(data, fact.condition.fault);
+      // 自动那次：请求期间工况又变了，就直接丢弃，别把旧读数盖到新状态上
+      if (!manual && askedAt != null && lastSnapshot && lastSnapshot.at !== askedAt) return;
       if (text && current.ok && narrationStateKey(current) === requestedState) {
-        nar.render(renderRich(text), { src: 'llm', model: CFG.model, calls: ['narrate_state'] });
+        nar.render(renderRich(text), { src: 'llm', model: CFG.model, calls: ['narrate_state'], live: !manual });
         narratorOnlineState = requestedState;
         return;
       }
-      nar.render(formatOfflineNarration(current), { src: 'offline', calls: ['narrate_state'] });
+      if (manual) {
+        nar.render(formatOfflineNarration(current), { src: 'offline', calls: ['narrate_state'] });
+      }
     } catch (error) {
-      nar.render(formatOfflineNarration(buildNarrationFact()) +
-        '<p class="muted">在线讲解暂不可用（' + esc(describeError(error)) + '）。</p>',
-        { src: 'offline', calls: ['narrate_state'] });
+      if (manual) {
+        nar.render(formatOfflineNarration(buildNarrationFact()) +
+          '<p class="muted">在线讲解暂不可用（' + esc(describeError(error)) + '）。</p>',
+          { src: 'offline', calls: ['narrate_state'] });
+      }
     } finally {
       narratorBusy = false;
       if (typeof nar.busy === 'function') nar.busy(false);
     }
+  }
+
+  // C2：监听 B5 播报窗口「让 AI 讲一下」按钮事件（用户显式点击才调 1 次在线 API）
+  function onNarrateRequest() {
+    return requestOnlineNarration(true);
   }
 
   // ============================ 会话渲染 ============================

@@ -776,6 +776,13 @@
   const partNarrationCache = loadPartNarrationCache();
   const partNarrationRequests = new Set();
   let visiblePartNarrationKey = null;
+  // 讲解要跟着工况走：状态停稳后才自动生成，且两次生成之间留间隔，别让拖滑杆刷爆 API
+  const PART_NARRATION_AUTO_MS = 900;
+  const PART_NARRATION_MIN_GAP_MS = 4000;
+  let partNarrationTimer = null;
+  let partNarrationPendingKey = null;
+  let partNarrationFailedKey = null;
+  let partNarrationLastAt = 0;
 
   function loadPartNarrationCache() {
     try {
@@ -845,6 +852,76 @@
     if (note.textContent !== status) note.textContent = status;
   }
 
+  // 离线也要"对得上号"：把当前读数拼进部件说明，而不是只显示一段固定文字
+  // intro 用于风扇直径这类"说明需要随输入变化"的特例
+  function partLiveLine(part, result, intro) {
+    const live = {
+      fan: `当前 N1 ${fmt(state.n1, 0)}%、推力 ${fmt(result.F, 1)} kN、风扇喘振裕度 ${fmt(result.smFan, 1)}%。`,
+      lpc: `当前总压比 ${fmt(result.opr, 1)}、风扇压比 ${fmt(result.fpr, 2)}、N1 ${fmt(state.n1, 0)}%。`,
+      combustor: `当前 T4 ${fmt(result.t4, 0)} K、燃油流量 ${fmt(result.mf, 2)} kg/s、EGT ${fmt(result.egt, 0)} °C。`,
+      hpt: `当前 EGT ${fmt(result.egt, 0)} °C、T4 ${fmt(result.t4, 0)} K、HPC 喘振裕度 ${fmt(result.smHpc, 1)}%。`,
+      nozzle: `当前推力 ${fmt(result.F, 1)} kN、EGT ${fmt(result.egt, 0)} °C、SFC ${fmt(result.sfc, 1)} kg/(kN·h)。`
+    }[part] || '';
+    const fault = result.fault ? ' 当前处于鸟击故障状态。' : '';
+    return (intro || PART_META[part].desc) + ' ' + live + fault;
+  }
+
+  function cancelPartNarrationAuto() {
+    if (partNarrationTimer) { clearTimeout(partNarrationTimer); partNarrationTimer = null; }
+    partNarrationPendingKey = null;
+  }
+
+  function requestPartNarrationNow(part, result, key, intro) {
+    const llm = window.AERO_LLM;
+    if (!llm || !llm.isOnline() || partNarrationRequests.has(key)) return;
+    partNarrationRequests.add(key);
+    partNarrationLastAt = Date.now();
+    showPartNarration(partLiveLine(part, result, intro), '正在生成当前工况讲解…');
+    llm.requestPartNarration(part, result).then((text) => {
+      rememberPartNarration(key, text);
+      if (visiblePartNarrationKey === key) showPartNarration(text, 'AI 工况讲解 · 跟随工况实时更新', true);
+    }).catch(() => {
+      partNarrationFailedKey = key;          // 这个工况失败了就别自动重试，别把人家的额度刷光
+      if (visiblePartNarrationKey === key) {
+        showPartNarration(partLiveLine(part, result, intro), '在线讲解暂不可用，点一次部件可重试');
+      }
+    }).finally(() => {
+      partNarrationRequests.delete(key);
+      if (partNarrationPendingKey === key) partNarrationPendingKey = null;
+    });
+  }
+
+  // 状态连续变化时不断重置计时器；只有"停稳 AUTO_MS"后才真正发请求
+  function schedulePartNarration(part, key) {
+    if (partNarrationPendingKey === key) return;     // 同一个工况不重复排期
+    if (partNarrationFailedKey === key) return;
+    partNarrationPendingKey = key;
+    if (partNarrationTimer) clearTimeout(partNarrationTimer);
+    partNarrationTimer = setTimeout(() => {
+      partNarrationTimer = null;
+      if (visiblePartNarrationKey !== key || partNarrationFailedKey === key) return;
+      const wait = PART_NARRATION_MIN_GAP_MS - (Date.now() - partNarrationLastAt);
+      if (wait > 0) {                                // 太密了就往后挪，不丢这次
+        partNarrationPendingKey = null;
+        const t = setTimeout(() => {
+          partNarrationTimer = null;
+          if (visiblePartNarrationKey === key) schedulePartNarrationForce(part, key);
+        }, wait);
+        partNarrationTimer = t;
+        partNarrationPendingKey = key;
+        return;
+      }
+      const r = solve(true);
+      requestPartNarrationNow(part, r, key);
+    }, PART_NARRATION_AUTO_MS);
+  }
+
+  function schedulePartNarrationForce(part, key) {
+    partNarrationPendingKey = key;
+    const r = solve(true);
+    requestPartNarrationNow(part, r, key);
+  }
+
   function renderPartNarration(part, result, shouldRequest) {
     // 忽略相机、选中状态和计算耗时。保留有效工况、内核及故障信息。
     // 去掉预设动画最终一帧带来的浮点尾差。
@@ -853,6 +930,7 @@
     visiblePartNarrationKey = key;
     const cached = partNarrationCache.get(key);
     if (cached) {
+      cancelPartNarrationAuto();
       showPartNarration(cached, 'AI 工况讲解 · 已缓存', true);
       return;
     }
@@ -862,27 +940,32 @@
         ' 倍。当前教学模型按进气面积缩放流量，模拟故障状态为未注入。'
       : PART_META[part].desc;
     if (partNarrationRequests.has(key)) {
-      showPartNarration(intro, '正在生成当前工况讲解…');
+      showPartNarration(partLiveLine(part, result, intro), '正在生成当前工况讲解…');
       return;
     }
 
     const llm = window.AERO_LLM;
     const online = llm && llm.isOnline();
-    if (!online || !shouldRequest) {
-      showPartNarration(intro, online ? '点击部件生成当前工况讲解' : '本地部件说明');
+    if (!online) {                                   // 离线：固定说明 + 当前读数，至少对得上号
+      cancelPartNarrationAuto();
+      showPartNarration(partLiveLine(part, result, intro), '本地讲解 · 数字来自仿真');
       return;
     }
 
-    partNarrationRequests.add(key);
-    showPartNarration(intro, '正在生成当前工况讲解…');
-    llm.requestPartNarration(part, result).then(text => {
-      rememberPartNarration(key, text);
-      if (visiblePartNarrationKey === key) showPartNarration(text, 'AI 工况讲解 · 已缓存', true);
-    }).catch(() => {
-      if (visiblePartNarrationKey === key) {
-        showPartNarration(intro, '本地讲解 · 在线讲解暂不可用，点击部件可重试');
-      }
-    }).finally(() => partNarrationRequests.delete(key));
+    if (shouldRequest) {                             // 用户点部件：立刻生成
+      cancelPartNarrationAuto();
+      requestPartNarrationNow(part, result, key, intro);
+      return;
+    }
+
+    if (partNarrationFailedKey === key) {
+      showPartNarration(partLiveLine(part, result, intro), '在线讲解暂不可用，点一次部件可重试');
+      return;
+    }
+
+    // 在线但没人点：先给当前读数的本地说明，停稳后自动换成 AI 讲解
+    showPartNarration(partLiveLine(part, result, intro), '停稳后自动更新讲解…');
+    schedulePartNarration(part, key);
   }
 
   function renderPartCard(key, r, requestNarration = false) {

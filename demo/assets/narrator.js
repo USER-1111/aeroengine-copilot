@@ -48,7 +48,8 @@
     if (!src) return;
     var m = meta || {};
     if (m.src === 'llm') {
-      src.textContent = '在线讲解' + (m.model ? ' · ' + m.model : '') +
+      src.textContent = (m.live ? '在线讲解 · 实时跟随工况' : '在线讲解') +
+        (m.model ? ' · ' + m.model : '') +
         (m.calls && m.calls.length ? ' · 调用了 ' + m.calls.join('、') : '');
       src.classList.add('llm');
     } else {
