@@ -200,6 +200,7 @@
   let parts = {};
   let partMeshes = [];
   const caseMeshes = {};      // 机匣/外壳：跟着部件走、能接住点击，但不参与转子自转
+  const shellMeshes = [];
   let labels = {};
   let jet;
   let shockCells;
@@ -435,6 +436,7 @@
     engineRoot = new THREE.Group();
     scene.add(engineRoot);
     buildEngine();
+    updateShellVisibility($('shellOn').checked);
     buildDuctExperiment();
     updateDuctExperiment();
 
@@ -597,7 +599,12 @@
     mesh.userData.baseX = mesh.position.x;
     if (!caseMeshes[key]) caseMeshes[key] = [];
     caseMeshes[key].push(mesh);
+    shellMeshes.push(mesh);
     return register(mesh);
+  }
+
+  function updateShellVisibility(visible) {
+    shellMeshes.forEach((mesh) => { mesh.visible = visible; });
   }
 
   function forEachPartMesh(key, fn) {
@@ -637,6 +644,7 @@
     lip.rotation.y = Math.PI / 2;
     lip.position.x = -3.06;
     engineRoot.add(lip);
+    shellMeshes.push(nacelle, nacelleEdges, lip);
 
     // 短舱框线
     [[-2.5, 1.16], [0, 1.13], [2.0, 0.9]].forEach(([x, r]) => {
@@ -647,6 +655,7 @@
       ring.rotation.y = Math.PI / 2;
       ring.position.x = x;
       engineRoot.add(ring);
+      shellMeshes.push(ring);
     });
 
     // 主轴
@@ -701,6 +710,7 @@
       flange.rotation.y = Math.PI / 2;
       flange.position.x = x;
       engineRoot.add(flange);
+      shellMeshes.push(flange);
     });
 
     // 风扇机匣
@@ -859,6 +869,7 @@
     cone.rotation.z = Math.PI / 2;
     cone.position.x = 2.55;
     noz.add(register(cone));
+    shellMeshes.push(cone);
 
     const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.035, 10, 40), nozMat);
     ring2.rotation.y = Math.PI / 2;
@@ -1115,7 +1126,7 @@
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       ray.setFromCamera(ndc, camera);
-      const hits = ray.intersectObjects(partMeshes, false);
+      const hits = ray.intersectObjects(partMeshes.filter(mesh => mesh.visible), false);
       if (!hits.length) { clearHighlight(); return; }
       let o = hits[0].object;
       while (o && !o.userData.part) o = o.parent;
@@ -1876,6 +1887,8 @@
       state.cut = Number(e.target.value);
       clipPlane.constant = 1.3 - 1.55 * state.cut;
     });
+
+    $('shellOn').addEventListener('change', (e) => updateShellVisibility(e.target.checked));
 
     // B1：气流开关
     if ($('flowOn')) {
