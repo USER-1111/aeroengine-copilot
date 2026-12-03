@@ -42,12 +42,16 @@
     if (!supported) return null;
     var list = window.speechSynthesis.getVoices() || [];
     if (!list.length) return null;
-    var zh = list.filter(function (v) { return /^zh/i.test(v.lang); });
+    // 优先大陆普通话 zh-CN，排除香港粤语（名称常带 Chinese 且按字母排在 Mainland 前）
+    var zhCN = list.filter(function (v) {
+      return /^zh[-_]CN$/i.test(v.lang) && !/Cantonese|Hong Kong|粤|广东/i.test(v.name);
+    });
+    var zh = zhCN.length ? zhCN : list.filter(function (v) { return /^zh/i.test(v.lang); });
     var pool = zh.length ? zh : list;
-    // 优先本地音色（离线也能响），其次名字里带 Chinese/普通话
+    // 优先本地音色（离线也能响），其次名字里带 Chinese/Mandarin/普通话/中文
     var local = pool.filter(function (v) { return v.localService; });
     var named = (local.length ? local : pool).filter(function (v) {
-      return /Chinese|Mandarin|普通话|中文/i.test(v.name);
+      return /Chinese|Mandarin|普通话|中文|Xiaoxiao|Yunxi/i.test(v.name);
     });
     return (named[0] || (local[0] || pool[0]) || null);
   }
