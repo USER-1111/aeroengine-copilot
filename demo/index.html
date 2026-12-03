@@ -22,9 +22,15 @@
   <div class="topbar-right">
     <span class="pill pill-track">赛道一 · 智汇创想</span>
     <span class="pill pill-live"><i></i>本地运行 · 无外部 API</span>
-    <span class="pill pill-ghost">v0.4 教学版</span>
+    <button class="engine-picker" type="button" id="openEngineLibrary" aria-haspopup="dialog">发动机模型库 ↗</button>
   </div>
 </header>
+<dialog id="engineLibrary" aria-labelledby="engineLibraryTitle">
+  <header><h2 id="engineLibraryTitle">发动机模型库</h2>
+    <form method="dialog"><button aria-label="关闭模型库" autofocus>关闭</button></form>
+  </header>
+  <ul id="engineEntries"></ul>
+</dialog>
 
 <main class="layout">
 
@@ -288,5 +294,6 @@
 <script src="assets/narrator.js"></script>
 <script src="assets/llm.js"></script>
 <script src="assets/panel_resize.js"></script>
+<script src="assets/engine_library.js"></script>
 </body>
 </html>

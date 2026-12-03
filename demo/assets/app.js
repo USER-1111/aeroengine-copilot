@@ -1307,8 +1307,8 @@
     nozzleAreaPercent = area;
     $('nozzleArea').value = area;
     $('nozzleAreaValue').textContent = fmt(area, 1) + '%';
-    $('oF').textContent = fmt(result.netThrustKN, 2);
-    $('oInletFlow').textContent = fmt(result.inletFlowKgPerSec, 2);
+    updateReadout('oF', fmt(result.netThrustKN, 2));
+    updateReadout('oInletFlow', fmt(result.inletFlowKgPerSec, 2));
     $('nozzleComparison').textContent = [
       '基准 → 当前',
       '喉道面积 100.0% → ' + fmt(area, 1) + '%',
@@ -1326,6 +1326,19 @@
     return { ok: true, before, after: readNozzleSetting() };
   }
 
+  const readoutTimers = new Map();
+  function updateReadout(id, value) {
+    const output = $(id);
+    const previous = output.textContent;
+    if (previous === value) return;
+    output.textContent = value;
+    if (!Number.isFinite(parseFloat(previous))) return;
+    const card = output.parentElement;
+    card.classList.add('readout-updated');
+    clearTimeout(readoutTimers.get(id));
+    readoutTimers.set(id, setTimeout(() => card.classList.remove('readout-updated'), 700));
+  }
+
   function updateUI() {
     if (nozzleAreaPercent !== null) return;
     const r = solve(true);
@@ -1334,10 +1347,10 @@
     $('vMa').textContent = fmt(state.ma, 2);
     $('vT4').textContent = fmt(state.t4, 0) + ' K';
 
-    $('oF').textContent = fmt(r.F, 1);
-    $('oEgt').textContent = fmt(r.egt, 0);
-    $('oSfc').textContent = fmt(r.sfc, 1);
-    $('oSm').textContent = fmt(r.smHpc, 1);
+    updateReadout('oF', fmt(r.F, 1));
+    updateReadout('oEgt', fmt(r.egt, 0));
+    updateReadout('oSfc', fmt(r.sfc, 1));
+    updateReadout('oSm', fmt(r.smHpc, 1));
 
     const egtBox = $('oEgt').parentElement;
     egtBox.classList.toggle('alarm', r.egt > 900);

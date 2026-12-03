@@ -166,6 +166,7 @@ const requestCount = fetchCount;
 await onlineNarrate();
 assert.equal(fetchCount, requestCount + 1);
 assert.match(lastFetchBody.messages[1].content, /风扇直径倍率=1\.08/);
+assert.match(lastFetchBody.messages[2].content, /当前发动机健康.*不要提及鸟击/);
 assert.equal(narratorLog.at(-1).meta.src, 'llm');
 
 mockWin.dispatchEvent({ type: 'aero:state', detail: { state: { ...currentState }, result: liveResult(), alerts: [] } });
@@ -174,9 +175,10 @@ assert.equal(narratorLog.at(-1).meta.src, 'llm', 'The sync event must not overwr
 
 const onlineLLM = mockWin.AERO_LLM;
 assert.equal(await onlineLLM.requestPartNarration('fan', liveResult()), '在线测试播报完成。');
+assert.match(lastFetchBody.messages[0].content, /当前发动机健康.*不要提及鸟击/);
 sandbox.fetch = async () => ({
   ok: true,
-  text: async () => JSON.stringify({ choices: [{ message: { content: '风扇遭受了鸟击。' } }] }),
+  text: async () => JSON.stringify({ choices: [{ message: { content: '  ' } }] }),
 });
 await onlineNarrate();
 assert.equal(narratorLog.at(-1).meta.src, 'offline');
