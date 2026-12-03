@@ -202,6 +202,7 @@
   const caseMeshes = {};      // 机匣/外壳：跟着部件走、能接住点击，但不参与转子自转
   let labels = {};
   let jet;
+  let shockCells;
   let nacelleMesh = null;     // 短舱：不在 5 个部件组里，爆炸/剖切时要单独处理
   let faultT = 0;
   let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
@@ -287,10 +288,6 @@
       // 机匣跟着自己的部件走，不然炸开后叶片飞了、壳子还钉在原地
       (caseMeshes[key] || []).forEach((m) => { m.position.x = m.userData.baseX + dx; });
     });
-    // 尾焰跟着尾喷管走，避免炸开后悬在原地（透明度在 update3D 里随 k 淡出）
-    if (jet) {
-      jet.position.x = 3.45 + (EXPLODE_OFFSET.nozzle || 0) * k * 1.6;
-    }
     // 短舱是半透明的外壳，炸开时要淡下去，否则看着像没动
     if (nacelleMesh && nacelleMesh.material) {
       nacelleMesh.material.opacity = 0.28 * (1 - 0.7 * k);
@@ -889,18 +886,58 @@
     throatOutline('nozzle-current', NOZZLE_OUTER_RADIUS, 0x42c8ff, 0);
     noz.add(nozzleRings);
 
-    // 尾焰
+    // 尾喷从出口延伸。作为尾喷管的子对象，爆炸视图下自动跟随部件。
+    const plumeGeometry = new THREE.ConeGeometry(0.25, 1, 36, 12, true).translate(0, 0.5, 0);
+    const plumePositions = plumeGeometry.attributes.position;
+    const plumeColors = new Float32Array(plumePositions.count * 4);
+    for (let i = 0; i < plumePositions.count; i++) {
+      const distance = clamp(plumePositions.getY(i), 0, 1);
+      plumeColors.set([1, 1, 1, (1 - distance) ** 1.7], i * 4);
+    }
+    plumeGeometry.setAttribute('color', new THREE.BufferAttribute(plumeColors, 4));
     jet = new THREE.Mesh(
-      new THREE.ConeGeometry(0.22, 1.1, 24, 1, true),
+      plumeGeometry,
       new THREE.MeshBasicMaterial({
-        color: 0x5fc8ff, transparent: true, opacity: 0.16,
+        color: 0x5fc8ff, vertexColors: true, transparent: true,
         blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
       })
     );
     jet.rotation.z = -Math.PI / 2;
-    jet.position.x = 3.45;
-    engineRoot.add(jet);
-    jet.userData.baseScale = 1;
+    jet.position.x = ring2.position.x + 0.025;
+    jet.userData.fixedColor = true;
+    noz.add(jet);
+
+    shockCells = new THREE.Group();
+    shockCells.position.x = jet.position.x;
+    shockCells.visible = false;
+    const cellProfile = [
+      [0.77, -0.5], [0.72, -0.4], [0.60, -0.28], [0.39, -0.15], [0.24, -0.06],
+      [0.22, 0], [0.27, 0.07], [0.42, 0.17], [0.57, 0.29], [0.65, 0.4], [0.67, 0.5]
+    ].map(([radius, x]) => new THREE.Vector2(radius, x));
+    const cellGeometry = new THREE.LatheGeometry(cellProfile, 40).rotateZ(-Math.PI / 2);
+    const cellPositions = cellGeometry.attributes.position;
+    const cellColors = new Float32Array(cellPositions.count * 4);
+    for (let i = 0; i < cellPositions.count; i++) {
+      const edgeFade = 1 - 2 * Math.abs(cellPositions.getX(i));
+      cellColors.set([1, 1, 1, Math.max(0, edgeFade)], i * 4);
+    }
+    cellGeometry.setAttribute('color', new THREE.BufferAttribute(cellColors, 4));
+    const rimGeometry = new THREE.TorusGeometry(0.28, 0.036, 12, 40).rotateY(Math.PI / 2);
+    const glowMaterial = (color) => new THREE.MeshBasicMaterial({
+      color, transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, toneMapped: false
+    });
+    for (let i = 0; i < 3; i++) {
+      const cell = new THREE.Mesh(cellGeometry, glowMaterial(0xff7853));
+      cell.material.vertexColors = true;
+      cell.material.side = THREE.DoubleSide;
+      const rim = new THREE.Mesh(rimGeometry, glowMaterial(0xffbd78));
+      cell.userData.fixedColor = true;
+      rim.userData.fixedColor = true;
+      cell.add(rim);
+      shockCells.add(cell);
+    }
+    noz.add(shockCells);
 
     engineRoot.position.y = 0.1;
   }
@@ -1153,17 +1190,7 @@
       }
     });
 
-    // 尾焰（爆炸展开时平滑淡出，颜色随 EGT 连续变暖）
-    if (jet) {
-      const explodeFade = Math.max(0, 1 - (state.explode || 0) * 1.6);
-      jet.visible = nozzleAreaPercent === null && explodeFade > 0.01;
-      const s = clamp(r.F / 130, 0.25, 1.25);
-      jet.scale.set(1, s, 1);
-      jet.material.opacity = (0.08 + 0.22 * clamp(r.F / 130, 0, 1.2)) * explodeFade;
-      const egtRatio = clamp((r.egt - 520) / 360, 0, 1);
-      _tempOut.setHex(0xff7a2f);
-      jet.material.color.setHex(0x5fc8ff).lerp(_tempOut, egtRatio);
-    }
+    updateExhaust(r);
 
     // 鸟击抖动 + 风扇泛红
     faultT += dt;
@@ -1196,6 +1223,40 @@
 
     applyExplode();
     updateLabels();
+  }
+
+  function updateExhaust(result) {
+    const fade = Math.max(0, 1 - state.explode * 1.6);
+    jet.visible = nozzleAreaPercent === null && $('flowOn').checked && fade > 0.01;
+    let pressureEffect = 0;
+    if (jet.visible) {
+      // 代理模型未拟合总压，使用同工况的 0D 循环值驱动示意效果。
+      const npr = result.nozzlePressureRatio ?? solve(true, state.fanD, 'cycle').nozzlePressureRatio;
+      pressureEffect = clamp((npr - 1.85) / 2.25, 0, 1);
+    }
+    const thrustEffect = clamp(result.F / 112, 0, 1);
+    const intensity = pressureEffect * thrustEffect * fade;
+    shockCells.visible = intensity > 0.025;
+    $('shockLegend').hidden = !shockCells.visible;
+    if (!jet.visible) return;
+
+    const spacing = 0.27 + 0.20 * pressureEffect;
+    jet.scale.y = 0.35 + 0.53 * thrustEffect + spacing * pressureEffect * 1.5;
+    jet.material.opacity = (0.07 + 0.15 * thrustEffect) * fade;
+    const heat = clamp((result.egt - 520) / 360, 0, 1);
+    _tempOut.setHex(0xff7a2f);
+    jet.material.color.setHex(0x5fc8ff).lerp(_tempOut, heat);
+
+    if (!shockCells.visible) return;
+    shockCells.children.forEach((cell, index) => {
+      const brightness = Math.max(0, intensity - index * 0.11) * (1 - index * 0.19);
+      const radius = (0.19 + 0.075 * pressureEffect) * (1 - index * 0.11);
+      cell.position.x = spacing * (index + 0.52);
+      cell.scale.set(spacing, radius, radius);
+      cell.material.opacity = 0.36 * brightness;
+      cell.children[0].material.opacity = 0.72 * brightness;
+      cell.visible = brightness > 0.025;
+    });
   }
 
   function animate(t) {

@@ -366,7 +366,7 @@
       t45C: round1(tt45 - 273.15),
       t5C: round1(egt)
     };
-    return { F: thrust, sfc, egt, smHpc, smFan, t4, opr, fpr, bpr, mf, stations };
+    return { F: thrust, sfc, egt, smHpc, smFan, t4, opr, fpr, bpr, mf, stations, nozzlePressureRatio: npr };
   }
 
   function surrogate(vals, customSurrogate) {
