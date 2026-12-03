@@ -48,15 +48,14 @@
     return r0 * (1 + 0.12 * Math.sin(Math.PI * u)) + 0.09 * u;
   }
 
-  // 温度斜坡：冷蓝 → 炽白 → 橙（核心流用）
+  // 温度斜坡（绝对摄氏度 15°C → 1650°C）：冷蓝 → 青 → 金黄 → 橙 → 炽红
   var RAMP = [
     { u: 0.00, c: new THREE.Color(0x3fa9ff) },
-    { u: 0.28, c: new THREE.Color(0x62d0ff) },
-    { u: 0.44, c: new THREE.Color(0xbfe8ff) },
-    { u: 0.52, c: new THREE.Color(0xffffff) },
-    { u: 0.62, c: new THREE.Color(0xffd27a) },
-    { u: 0.80, c: new THREE.Color(0xff8a3c) },
-    { u: 1.00, c: new THREE.Color(0xff5a1f) }
+    { u: 0.25, c: new THREE.Color(0x52d6ff) },
+    { u: 0.45, c: new THREE.Color(0xffe066) },
+    { u: 0.68, c: new THREE.Color(0xff9436) },
+    { u: 0.86, c: new THREE.Color(0xff4f1f) },
+    { u: 1.00, c: new THREE.Color(0xff2a14) }
   ];
   var BYPASS_C = new THREE.Color(0x5fc8ff);
 
@@ -73,23 +72,23 @@
     return c.copy(RAMP[RAMP.length - 1].c);
   }
 
-  // ---------- 温度/压强映射（issue #13-2） ----------
-  // 沿程温度按截面温度分段插值：进气 t2 → 压气机出口 t3 → 燃烧室出口 t4 → 涡轮出口 t5（EGT）
+  // ---------- 温度/压强映射（修复 issue #27：统一摄氏度 + 绝对色阶） ----------
+  // 沿程温度全部使用摄氏度 °C：进气 t2C → 压气机出口 t3C → 燃烧室出口 t4C → 涡轮出口 t5C（EGT）
   function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
 
-  function stationTempAt(u, st, t2) {
-    if (u <= 0.12) return t2;
-    if (u <= 0.45) return t2 + (st.t3C - t2) * (u - 0.12) / 0.33;
+  function stationTempAt(u, st, t2C) {
+    if (u <= 0.12) return t2C;
+    if (u <= 0.45) return t2C + (st.t3C - t2C) * (u - 0.12) / 0.33;
     if (u <= 0.60) return st.t3C + (st.t4C - st.t3C) * (u - 0.45) / 0.15;
     if (u <= 0.82) return st.t4C + (st.t5C - st.t4C) * (u - 0.60) / 0.22;
     return st.t5C;
   }
 
-  // 颜色跟着温度走：288 K 附近冷蓝，越接近燃烧室出口越白、偏橙
-  function stationColor(u, st, t2, out) {
-    var span = Math.max(80, (st.t4C || 1000) - 288);
-    var h = clamp01((stationTempAt(u, st, t2) - 288) / span);
-    return rampColor(0.30 + 0.70 * h, out);
+  // 使用绝对摄氏度色阶（15°C 冷蓝 → 1650°C 炽红），不再用 st.t4C 自归一化，拖 T4 时颜色会明显变红
+  function stationColor(u, st, t2C, out) {
+    var tC = stationTempAt(u, st, t2C);
+    var h = clamp01((tC - 15) / 1635);
+    return rampColor(h, out);
   }
 
   // 压强 → 亮度：OPR 越大，气流带越亮（"密度"的视觉近似）
@@ -105,11 +104,12 @@
     if (!result || !result.stations || !tubes.length) return;
     var st = result.stations;
     if (typeof st.t3C !== 'number' || typeof st.t4C !== 'number') return;
-    var key = [st.t3C, st.t4C, st.t45C, st.t5C, result.opr, result.fpr].join('|');
+    var key = [st.t3C, st.t4C, st.t45C, st.t5C, result.opr, result.fpr, state && state.h].join('|');
     if (key === stationKey) return;
     stationKey = key;
 
-    var t2 = (state && typeof state.h === 'number') ? (288.15 - 0.0065 * state.h) : 288.15;
+    // 统一使用摄氏度 °C（标准海平面 15°C）
+    var t2C = (state && typeof state.h === 'number') ? (15.0 - 0.0065 * state.h) : 15.0;
     var gain = pressureGain(result);
     var tmp = new THREE.Color();
 
@@ -123,7 +123,7 @@
       for (var i = 0; i < pos.count; i += 1) {
         var x = pos.getX(i);
         var u = clamp01((x - X0) / (X1 - X0));
-        stationColor(u, st, t2, tmp).multiplyScalar(gain);
+        stationColor(u, st, t2C, tmp).multiplyScalar(gain);
         col.setXYZ(i, tmp.r, tmp.g, tmp.b);
       }
       col.needsUpdate = true;
@@ -214,19 +214,19 @@
     for (var i = 0; i < CORE_PATHS; i += 1) {
       var pc = buildPath(true, 0.30 + rnd() * 0.18, rnd() * Math.PI * 2, (rnd() - 0.5) * 1.1);
       paths.push(pc);
-      var m1 = buildTube(pc, 0.026, 0.26);     // 主气带（细）
+      var m1 = buildTube(pc, 0.028, 0.34);     // 主气带（突出核心高温渐变）
       tubes.push(m1);
       group.add(m1);
-      var halo1 = buildTube(pc, 0.055, 0.045); // 外层光晕，模拟 bloom
+      var halo1 = buildTube(pc, 0.055, 0.05);  // 外层光晕，模拟 bloom
       tubes.push(halo1);
       group.add(halo1);
     }
 
-    // 外涵
+    // 外涵（略降不透明度，避免冷蓝外涵盖住核心高温流）
     for (var j = 0; j < BYPASS_PATHS; j += 1) {
       var pb = buildPath(false, 0.60 + rnd() * 0.18, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.9);
       paths.push(pb);
-      var m2 = buildTube(pb, 0.014, 0.15);
+      var m2 = buildTube(pb, 0.013, 0.09);
       tubes.push(m2);
       group.add(m2);
 
@@ -256,7 +256,7 @@
 
     dotMat = new THREE.PointsMaterial({
       map: tex,
-      size: 0.12,
+      size: 0.13,
       sizeAttenuation: true,
       vertexColors: true,
       transparent: true,
@@ -275,12 +275,18 @@
     return true;
   }
 
-  // 每帧：光点沿路径前进（速度 ∝ N1）；管道的亮度做整体呼吸
+  // 每帧：光点沿路径前进（非线性加速 ∝ N1^1.6 + 燃烧室后加速）；爆炸展开时平滑淡出
   function update(dt, state, result) {
-    if (!started || !group || !group.visible) return;
+    if (!started || !group) return;
+    var explode = (state && typeof state.explode === 'number') ? clamp01(state.explode) : 0;
+    var explodeFade = Math.max(0, 1 - explode * 1.6);
+    group.visible = enabled && explodeFade > 0.01;
+    if (!group.visible) return;
 
     var n1 = (state && typeof state.n1 === 'number') ? state.n1 : 85;
-    var base = 0.4 + 2.4 * (n1 / 100);        // 契约公式：0.4 ~ 2.8
+    var nNorm = clamp01(n1 / 100);
+    // 非线性流速跨度：慢车(20%) ~0.59，起飞(100%) ~4.75（~8x 对比，肉眼显著）
+    var base = 0.25 + 4.5 * Math.pow(nNorm, 1.6);
     var step = Math.min(dt, 0.05);
 
     phase = (phase + base * 0.05 * step) % 1;
@@ -290,14 +296,16 @@
 
     // 光点位置：在采样点之间线性插值，避免每帧调曲线求值
     var st = (result && result.stations) ? result.stations : null;
-    var t2 = (state && typeof state.h === 'number') ? (288.15 - 0.0065 * state.h) : 288.15;
+    var t2C = (state && typeof state.h === 'number') ? (15.0 - 0.0065 * state.h) : 15.0;
     var dCol = dotGeo ? dotGeo.attributes.color : null;
     var dTmp = dCol ? new THREE.Color() : null;
     var dGain = pressureGain(result);
 
     for (var i = 0; i < DOTS; i += 1) {
       var info = dotInfo[i];
-      info.u += base * info.speed * 0.055 * step;
+      // 核心流经过燃烧室后膨胀加速（1.65x）
+      var accel = (info.path.core && info.u > 0.50) ? 1.65 : 1.0;
+      info.u += base * info.speed * accel * 0.16 * step;
       if (info.u > 1) info.u -= 1;
 
       var pts = info.path.pts;
@@ -311,10 +319,10 @@
       dotPos[i * 3 + 1] = a.y + (b.y - a.y) * k;
       dotPos[i * 3 + 2] = a.z + (b.z - a.z) * k;
 
-      // 光点颜色跟着它所在位置的温度走，外涵保持冷蓝
+      // 光点颜色跟着它所在位置的绝对摄氏度温度走，外涵保持冷蓝
       if (dCol && dTmp) {
         if (st && info.path.core && typeof st.t4C === 'number') {
-          stationColor(info.u, st, t2, dTmp).multiplyScalar(dGain);
+          stationColor(info.u, st, t2C, dTmp).multiplyScalar(dGain);
         } else {
           dTmp.copy(BYPASS_C);
         }
@@ -324,18 +332,18 @@
     dotGeo.attributes.position.needsUpdate = true;
     if (dCol) dCol.needsUpdate = true;
 
-    // 整体亮度：EGT 高时核心流更亮一点（热端更"烧"）
+    // 整体亮度：EGT 高时核心流更亮，爆炸时随 explodeFade 平滑淡出
     var hot = 0;
     if (result && typeof result.egt === 'number') {
-      hot = Math.max(0, Math.min(1, (result.egt - 600) / 400));
+      hot = Math.max(0, Math.min(1, (result.egt - 500) / 450));
     }
-    dotMat.opacity = 0.72 + 0.22 * hot;
+    dotMat.opacity = (0.74 + 0.24 * hot) * explodeFade;
 
     for (var t = 0; t < tubes.length; t += 1) {
       var mesh = tubes[t];
-      var isCore = mesh.userData.core;
-      if (isCore === undefined) isCore = false;
-      mesh.material.opacity = mesh.userData.baseOpacity * (0.85 + 0.3 * hot);
+      var isCore = !!mesh.userData.core;
+      var boost = isCore ? (0.85 + 0.40 * hot) : 0.90;
+      mesh.material.opacity = mesh.userData.baseOpacity * boost * explodeFade;
     }
   }
 
