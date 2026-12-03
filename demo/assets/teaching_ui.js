@@ -13,6 +13,13 @@
   var stepTimer = null;  // 自动下一步
   var typeTimer = null;  // 打字机
   var barTimer = null;   // 进度条
+  var voicePollTimer = null; // 兜底轮询：防止个别浏览器吞掉 speechSynthesis onend
+  var stepToken = 0;     // 步骤版本号，防止旧步骤异步回调误触发切步
+  var currentBody = '';  // 当前步骤完整字幕
+  var barDone = false;   // 当前步骤进度条（含出字与停留）是否已走完
+  var voiceDone = true;  // 当前步骤配音是否已结束（未开配音时视为 true）
+  var revealed = false;  // 是否已通过手动「下一步」立刻显现全文并停止配音
+  var voiceBound = false;
 
   // 讲解节奏：按字数自动算时长，不写死。
   // D 以后把讲解词从 80 字扩到 200 字，时长会自动从 ~10 秒变到 ~24 秒，不用改代码。
@@ -44,6 +51,7 @@
     if (stepTimer) { clearTimeout(stepTimer); stepTimer = null; }
     if (typeTimer) { clearTimeout(typeTimer); typeTimer = null; }
     if (barTimer) { clearTimeout(barTimer); barTimer = null; }
+    if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
   }
 
   function setButtons(playing) {
@@ -81,15 +89,101 @@
     barTimer = setTimeout(function () { bar.style.width = '100%'; }, 16);
   }
 
+  function tryAutoAdvance(token, stepIndex) {
+    if (token !== stepToken || idx !== stepIndex || revealed) return;
+    if (barDone && voiceDone) {
+      show(stepIndex + 1);
+    }
+  }
+
+  function startVoicePoll(token, stepIndex) {
+    if (voicePollTimer) { clearInterval(voicePollTimer); voicePollTimer = null; }
+    var idleHits = 0;
+    voicePollTimer = setInterval(function () {
+      if (token !== stepToken || idx !== stepIndex || revealed || voiceDone) {
+        clearInterval(voicePollTimer);
+        voicePollTimer = null;
+        return;
+      }
+      var busy = window.AERO_VOICE && typeof window.AERO_VOICE.isSpeaking === 'function'
+        ? window.AERO_VOICE.isSpeaking()
+        : !!(window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
+      if (!busy) {
+        idleHits += 1;
+        if (idleHits >= 2) {
+          voiceDone = true;
+          clearInterval(voicePollTimer);
+          voicePollTimer = null;
+          tryAutoAdvance(token, stepIndex);
+        }
+      } else {
+        idleHits = 0;
+      }
+    }, 350);
+  }
+
+  // 查找离线预生成配音：仅当文案哈希与 manifest 完全一致时才使用，
+  // 只要有人改了 teaching_script.js 的文案且还没重新生成音频，自动回退实时 TTS，确保声画同步。
+  function resolveOfflineAudio(step, spokenText) {
+    var manifest = window.TEACHING_AUDIO_MANIFEST;
+    if (!manifest || !manifest.steps || !window.AERO_VOICE || typeof window.AERO_VOICE.hashText !== 'function') {
+      return null;
+    }
+    var entry = manifest.steps[step.id];
+    if (!entry || !entry.src || !entry.hash) return null;
+    if (window.AERO_VOICE.hashText(spokenText) !== entry.hash) {
+      if (window.console && console.info) {
+        console.info('[teaching_ui] 步骤 "' + step.id + '" 文案已变更，自动回退实时 TTS（可运行 demo/tools/gen_teaching_audio.py 重新生成离线配音）');
+      }
+      return null;
+    }
+    return entry.src;
+  }
+
+  // 手动点击「下一步」时，若当前步仍在讲解中（出字 / 进度条 / 配音未结束）：
+  // 立刻显现全文、停止配音并取消自动切步，等待再次点击「下一步」再切到下一站。
+  function revealCurrent() {
+    stepToken += 1;
+    clearAll();
+    if (window.AERO_VOICE) window.AERO_VOICE.cancel();
+    var text = $('teachText');
+    if (text) text.textContent = currentBody;
+    var bar = $('teachProg');
+    if (bar) {
+      bar.style.transition = 'none';
+      bar.style.width = '100%';
+    }
+    barDone = true;
+    voiceDone = true;
+    revealed = true;
+  }
+
+  function bindVoiceListener() {
+    if (voiceBound || !window.AERO_VOICE || typeof window.AERO_VOICE.onStateChange !== 'function') return;
+    voiceBound = true;
+    window.AERO_VOICE.onStateChange(function (st) {
+      if (!st.enabled && idx >= 0 && !revealed && !voiceDone) {
+        voiceDone = true;
+        tryAutoAdvance(stepToken, idx);
+      }
+    });
+  }
+
   function show(i) {
     var steps = STEPS();
+    stepToken += 1;
+    var myToken = stepToken;
     clearAll();
     if (i < 0) { return goExit(); }
     if (i >= steps.length) { return goExit(); }
 
+    bindVoiceListener();
     idx = i;
     var s = steps[i];
     var ui = UI();
+    barDone = false;
+    voiceDone = true;
+    revealed = false;
 
     // 1) 画面：高亮 + 相机推进 + 剖切
     if (ui) {
@@ -103,12 +197,30 @@
     if (sub) sub.hidden = false;
     if (title) title.textContent = s.title || ('第 ' + (i + 1) + ' 站 · ' + s.name);
     var body = (s.lines || []).join('');
+    currentBody = body;
     var dur = stepMs(s);
     if (text) typewriter(body, text, Math.max(600, dur - NARRATION.holdMs));
 
-    // 配音：勾了「配音」才念，切步时先 cancel 再念，避免叠音
+    // 配音：勾了「配音」才念，切步时先 cancel 再念，避免叠音；
+    // 若开始朗读，标记 voiceDone = false，等朗读结束后再配合进度条切下一步
     if (window.AERO_VOICE && window.AERO_VOICE.isEnabled()) {
-      window.AERO_VOICE.speak((s.title || '') + '。' + body, { rate: NARRATION.speechRate || 1 });
+      var spokenText = (s.title || '') + '。' + body;
+      var audioSrc = resolveOfflineAudio(s, spokenText);
+      var onVoiceFinish = function () {
+        if (myToken !== stepToken || idx !== i) return;
+        voiceDone = true;
+        tryAutoAdvance(myToken, i);
+      };
+      var started = window.AERO_VOICE.speak(spokenText, {
+        rate: NARRATION.speechRate || 1,
+        audioSrc: audioSrc,
+        audioRate: NARRATION.speed || 1,
+        onend: onVoiceFinish,
+        onerror: onVoiceFinish
+      });
+      if (started) voiceDone = false;
+    } else if (window.AERO_VOICE) {
+      window.AERO_VOICE.cancel();
     }
 
     var counter = $('teachStep');
@@ -117,17 +229,28 @@
     progress(dur);
     setButtons(true);
 
-    // 3) 自动下一步
+    // 3) 自动下一步：进度条（出字 + 停留）结束后，若配音未结束则等待配音结束再切步
     stepTimer = setTimeout(function () {
       stepTimer = null;
-      if (idx === i) show(i + 1);
+      if (myToken !== stepToken || idx !== i || revealed) return;
+      barDone = true;
+      if (voiceDone) {
+        tryAutoAdvance(myToken, i);
+      } else {
+        startVoicePoll(myToken, i);
+      }
     }, dur);
   }
 
   function goExit() {
+    stepToken += 1;
     clearAll();
     if (window.AERO_VOICE) window.AERO_VOICE.cancel();
     idx = -1;
+    currentBody = '';
+    barDone = false;
+    voiceDone = true;
+    revealed = false;
     var sub = $('teachSub');
     if (sub) sub.hidden = true;
     var counter = $('teachStep');
@@ -145,8 +268,12 @@
       show(typeof i === 'number' ? i : 0);
       return { ok: true, step: idx };
     },
-    next: function () {
+    next: function (opts) {
       if (idx < 0) return TEACH_UI.start(0);
+      if (opts && opts.manual && !revealed) {
+        revealCurrent();
+        return { ok: true, step: idx, revealed: true };
+      }
       show(idx + 1);
       return { ok: true, step: idx };
     },
@@ -185,16 +312,17 @@
         next = $('teachNext'), exit = $('teachExit');
     if (start) start.addEventListener('click', function () { show(0); });
     if (prev) prev.addEventListener('click', function () { TEACH_UI.prev(); });
-    if (next) next.addEventListener('click', function () { TEACH_UI.next(); });
+    if (next) next.addEventListener('click', function () { TEACH_UI.next({ manual: true }); });
     if (exit) exit.addEventListener('click', goExit);
 
     document.addEventListener('keydown', function (e) {
       if (idx < 0) return;
       if (e.key === 'Escape') { goExit(); }
-      else if (e.key === 'ArrowRight') { TEACH_UI.next(); }
+      else if (e.key === 'ArrowRight') { TEACH_UI.next({ manual: true }); }
       else if (e.key === 'ArrowLeft') { TEACH_UI.prev(); }
     });
 
+    bindVoiceListener();
     setButtons(false);
   }
 
