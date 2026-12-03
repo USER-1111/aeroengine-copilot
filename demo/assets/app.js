@@ -287,6 +287,10 @@
       // 机匣跟着自己的部件走，不然炸开后叶片飞了、壳子还钉在原地
       (caseMeshes[key] || []).forEach((m) => { m.position.x = m.userData.baseX + dx; });
     });
+    // 尾焰跟着尾喷管走，避免炸开后悬在原地（透明度在 update3D 里随 k 淡出）
+    if (jet) {
+      jet.position.x = 3.45 + (EXPLODE_OFFSET.nozzle || 0) * k * 1.6;
+    }
     // 短舱是半透明的外壳，炸开时要淡下去，否则看着像没动
     if (nacelleMesh && nacelleMesh.material) {
       nacelleMesh.material.opacity = 0.28 * (1 - 0.7 * k);
@@ -298,10 +302,10 @@
   // ============================================================
 
   const TEMP_STOPS = [
-    { t: 300,  c: new THREE.Color(0x3f7bd9) },   // 冷蓝
-    { t: 650,  c: new THREE.Color(0xe8c85a) },   // 黄
-    { t: 1000, c: new THREE.Color(0xe4552e) },   // 橙红
-    { t: 1300, c: new THREE.Color(0xa81f14) }    // 暗红
+    { t: 200,  c: new THREE.Color(0x3f7bd9) },   // 冷蓝
+    { t: 700,  c: new THREE.Color(0xe8c85a) },   // 金黄
+    { t: 1250, c: new THREE.Color(0xf06a2b) },   // 橙红
+    { t: 1700, c: new THREE.Color(0xc91812) }    // 炽红（覆盖 T4 1600–1950 K ≈ 1327–1677 °C）
   ];
 
   function tempColor(tC, out) {
@@ -1149,13 +1153,16 @@
       }
     });
 
-    // 尾焰
+    // 尾焰（爆炸展开时平滑淡出，颜色随 EGT 连续变暖）
     if (jet) {
-      jet.visible = nozzleAreaPercent === null;
+      const explodeFade = Math.max(0, 1 - (state.explode || 0) * 1.6);
+      jet.visible = nozzleAreaPercent === null && explodeFade > 0.01;
       const s = clamp(r.F / 130, 0.25, 1.25);
       jet.scale.set(1, s, 1);
-      jet.material.opacity = 0.08 + 0.22 * clamp(r.F / 130, 0, 1.2);
-      jet.material.color.setHex(r.egt > 780 ? 0xff9550 : 0x5fc8ff);
+      jet.material.opacity = (0.08 + 0.22 * clamp(r.F / 130, 0, 1.2)) * explodeFade;
+      const egtRatio = clamp((r.egt - 520) / 360, 0, 1);
+      _tempOut.setHex(0xff7a2f);
+      jet.material.color.setHex(0x5fc8ff).lerp(_tempOut, egtRatio);
     }
 
     // 鸟击抖动 + 风扇泛红
