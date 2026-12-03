@@ -16,7 +16,9 @@
   'use strict';
 
   var STORE_KEY = 'aero.voice.v1';
-  var supported = !!(window.speechSynthesis && window.SpeechSynthesisUtterance);
+  var speechSupported = !!(window.speechSynthesis && window.SpeechSynthesisUtterance);
+  var audioSupported = typeof window.Audio === 'function';
+  var supported = speechSupported || audioSupported;
   var enabled = false;
   var rate = 1.0;
   var voice = null;
@@ -39,7 +41,7 @@
   }
 
   function pickVoice() {
-    if (!supported) return null;
+    if (!speechSupported) return null;
     var list = window.speechSynthesis.getVoices() || [];
     if (!list.length) return null;
     // 优先大陆普通话 zh-CN，排除香港粤语（名称常带 Chinese 且按字母排在 Mainland 前）
@@ -77,9 +79,72 @@
     return s;
   }
 
+  function utf8Bytes(str) {
+    if (typeof window.TextEncoder === 'function') {
+      return new window.TextEncoder().encode(str);
+    }
+    var enc = unescape(encodeURIComponent(str));
+    var out = new Array(enc.length);
+    for (var i = 0; i < enc.length; i++) out[i] = enc.charCodeAt(i);
+    return out;
+  }
+
+  // 与 demo/tools/gen_teaching_audio.py 一致的 UTF-8 FNV-1a 32-bit 哈希，
+  // 用于校验离线 MP3 与当前文案是否同步。
+  function hashText(text) {
+    var bytes = utf8Bytes(plain(text));
+    var h = 0x811c9dc5;
+    for (var i = 0; i < bytes.length; i++) {
+      h ^= bytes[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return ('00000000' + h.toString(16)).slice(-8);
+  }
+
+  var currentUtterance = null;
+  var currentAudio = null;
+  var audioToken = 0;
+
+  function stopAudio() {
+    audioToken += 1;
+    if (!currentAudio) return;
+    var a = currentAudio;
+    currentAudio = null;
+    try {
+      a.onended = null;
+      a.onerror = null;
+      a.pause();
+      a.currentTime = 0;
+    } catch (e) { /* 忽略 */ }
+  }
+
   function cancel() {
-    if (!supported) return false;
+    stopAudio();
+    currentUtterance = null;
+    if (!speechSupported) return audioSupported;
     try { window.speechSynthesis.cancel(); } catch (e) { /* 忽略 */ }
+    return true;
+  }
+
+  function speakTTS(body, o) {
+    if (!speechSupported || !enabled || !body) return false;
+    var u = new window.SpeechSynthesisUtterance(body);
+    currentUtterance = u;                  // 防止 Chrome GC 提前回收导致 onend 丢失
+    u.lang = lastLang;
+    if (!voice) refreshVoice();
+    if (voice) u.voice = voice;
+    u.rate = Math.max(0.5, Math.min(2, typeof o.rate === 'number' ? o.rate : rate));
+    u.pitch = typeof o.pitch === 'number' ? o.pitch : 1;
+    u.volume = typeof o.volume === 'number' ? o.volume : 1;
+    u.onend = function (ev) {
+      if (currentUtterance === u) currentUtterance = null;
+      if (typeof o.onend === 'function') o.onend(ev);
+    };
+    u.onerror = function (ev) {
+      if (currentUtterance === u) currentUtterance = null;
+      if (typeof o.onerror === 'function') o.onerror(ev);
+    };
+    try { window.speechSynthesis.speak(u); } catch (e) { currentUtterance = null; return false; }
     return true;
   }
 
@@ -89,17 +154,49 @@
     if (!body) return false;
     var o = opts || {};
     cancel();                              // 新一句之前先停掉旧的，避免叠音
-    var u = new window.SpeechSynthesisUtterance(body);
-    u.lang = lastLang;
-    if (!voice) refreshVoice();
-    if (voice) u.voice = voice;
-    u.rate = Math.max(0.5, Math.min(2, typeof o.rate === 'number' ? o.rate : rate));
-    u.pitch = typeof o.pitch === 'number' ? o.pitch : 1;
-    u.volume = typeof o.volume === 'number' ? o.volume : 1;
-    if (typeof o.onend === 'function') u.onend = o.onend;
-    if (typeof o.onerror === 'function') u.onerror = o.onerror;
-    try { window.speechSynthesis.speak(u); } catch (e) { return false; }
-    return true;
+
+    // 优先播放离线预生成的 MP3（0 延迟、断网可用）；加载或播放失败自动回退实时 TTS
+    if (o.audioSrc && audioSupported) {
+      var myToken = audioToken;
+      var a = new window.Audio(o.audioSrc);
+      currentAudio = a;
+      if (typeof o.audioRate === 'number' && isFinite(o.audioRate)) {
+        a.playbackRate = Math.max(0.5, Math.min(2, o.audioRate));
+      }
+      if (typeof o.volume === 'number') a.volume = Math.max(0, Math.min(1, o.volume));
+      var fallback = function () {
+        if (myToken !== audioToken) return;
+        currentAudio = null;
+        if (!speakTTS(body, o) && typeof o.onerror === 'function') {
+          o.onerror();
+        }
+      };
+      a.onended = function (ev) {
+        if (myToken !== audioToken) return;
+        currentAudio = null;
+        if (typeof o.onend === 'function') o.onend(ev);
+      };
+      a.onerror = fallback;
+      try {
+        var p = a.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(fallback);
+        }
+        return true;
+      } catch (e) {
+        currentAudio = null;
+      }
+    }
+
+    return speakTTS(body, o);
+  }
+
+  function isSpeaking() {
+    if (currentAudio && !currentAudio.paused && !currentAudio.ended) return true;
+    if (speechSupported && window.speechSynthesis) {
+      return !!(window.speechSynthesis.speaking || window.speechSynthesis.pending);
+    }
+    return false;
   }
 
   function setEnabled(on) {
@@ -142,11 +239,13 @@
   function init() {
     enabled = loadPref();
     if (!supported) { notify(); return false; }
-    refreshVoice();
-    if (typeof window.speechSynthesis.addEventListener === 'function') {
-      window.speechSynthesis.addEventListener('voiceschanged', refreshVoice);
-    } else {
-      window.speechSynthesis.onvoiceschanged = refreshVoice;
+    if (speechSupported) {
+      refreshVoice();
+      if (typeof window.speechSynthesis.addEventListener === 'function') {
+        window.speechSynthesis.addEventListener('voiceschanged', refreshVoice);
+      } else {
+        window.speechSynthesis.onvoiceschanged = refreshVoice;
+      }
     }
     bindCheckbox();
     notify();
@@ -157,11 +256,13 @@
     supported: supported,
     init: init,
     isEnabled: isEnabled,
+    isSpeaking: isSpeaking,
     setEnabled: setEnabled,
     toggle: toggle,
     speak: speak,
     cancel: cancel,
     setRate: setRate,
+    hashText: hashText,
     onStateChange: onStateChange
   };
 
