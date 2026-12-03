@@ -306,6 +306,69 @@
   };
   window.TEACH_UI = TEACH_UI;
 
+  function bindWindowDrag() {
+    var stage = $('stage'), panel = $('teachWindow'), grip = $('teachGrip');
+    var tools = stage.querySelector('.stage-foot');
+    var padding = 8;
+    var position = null;
+    var drag = null;
+
+    function place(x, y) {
+      position = {
+        x: Math.max(padding, Math.min(x, stage.clientWidth - panel.offsetWidth - padding)),
+        y: Math.max(padding, Math.min(y, stage.clientHeight - panel.offsetHeight - padding))
+      };
+      panel.style.left = position.x + 'px';
+      panel.style.top = position.y + 'px';
+      panel.classList.add('is-positioned');
+    }
+
+    function syncLayout() {
+      panel.style.setProperty('--teach-bottom', (stage.clientHeight - tools.offsetTop + 10) + 'px');
+      if (position) place(position.x, position.y);
+    }
+
+    function currentPosition() {
+      var bounds = stage.getBoundingClientRect(), box = panel.getBoundingClientRect();
+      return { x: box.left - bounds.left - stage.clientLeft, y: box.top - bounds.top - stage.clientTop };
+    }
+
+    grip.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0 || drag) return;
+      var origin = currentPosition();
+      drag = { id: e.pointerId, x: e.clientX - origin.x, y: e.clientY - origin.y };
+      grip.setPointerCapture(e.pointerId);
+    });
+    grip.addEventListener('pointermove', function (e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      place(e.clientX - drag.x, e.clientY - drag.y);
+    });
+    grip.addEventListener('lostpointercapture', function () { drag = null; });
+
+    grip.addEventListener('keydown', function (e) {
+      var shifts = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] };
+      var shift = shifts[e.key];
+      if (!shift && e.key !== 'Home') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (shift) {
+        var origin = currentPosition();
+        place(origin.x + shift[0], origin.y + shift[1]);
+      } else {
+        position = null;
+        panel.classList.remove('is-positioned');
+        panel.style.removeProperty('left');
+        panel.style.removeProperty('top');
+      }
+    });
+
+    var observer = new ResizeObserver(syncLayout);
+    observer.observe(stage);
+    observer.observe(tools);
+    observer.observe(panel);
+    syncLayout();
+  }
+
   // ---------------- 绑定按钮与键盘 ----------------
   function bind() {
     var start = $('teachStart'), prev = $('teachPrev'),
@@ -322,6 +385,7 @@
       else if (e.key === 'ArrowLeft') { TEACH_UI.prev(); }
     });
 
+    bindWindowDrag();
     bindVoiceListener();
     setButtons(false);
   }

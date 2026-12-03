@@ -713,6 +713,7 @@ input[type="range"]::-moz-range-thumb {
   .topbar { height: auto; padding: 12px 14px; flex-wrap: wrap; gap: 8px; }
   .topbar-right { display: none; }
   .layout { padding: 10px; }
+  .left { min-height: calc(360px + 380px + 12px); }
   .charts { grid-template-columns: 1fr 1fr; height: 380px; }
   .readouts { grid-template-columns: 1fr 1fr; }
   .foot { display: none; }
@@ -720,22 +721,53 @@ input[type="range"]::-moz-range-thumb {
 
 /* ---------- 分步讲解：字幕卡 + 控制条（B） ---------- */
 
-.teach-bar {
+.teach-window {
   position: absolute;
   left: 50%;
-  bottom: 62px;
+  bottom: var(--teach-bottom, 110px);
   transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - var(--teach-bottom, 110px) - 8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 7;
+}
+.teach-window.is-positioned {
+  bottom: auto;
+  transform: none;
+  max-height: calc(100% - 16px);
+}
+.teach-bar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  flex: none;
   gap: 7px;
+  max-width: 100%;
   padding: 7px 10px;
   border-radius: 999px;
   border: 1px solid rgba(70, 200, 255, 0.26);
   background: rgba(7, 14, 26, 0.82);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(8px);
-  z-index: 7;
+  pointer-events: auto;
 }
+.teach-grip {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  min-height: 28px;
+  color: #9de5ff;
+  font-size: 19px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.teach-grip:active { cursor: grabbing; }
 .teach-bar button {
   font-size: 11.5px;
   padding: 6px 12px;
@@ -765,25 +797,25 @@ input[type="range"]::-moz-range-thumb {
   min-width: 34px;
   text-align: right;
 }
+.teach-step:empty { display: none; }
 
 .teach-sub {
-  position: absolute;
-  left: 50%;
-  bottom: 118px;
-  transform: translateX(-50%);
-  width: min(620px, 66%);
+  width: min(550px, 77vw);
+  max-width: 100%;
+  min-height: 0;
+  overflow: auto;
   padding: 14px 18px 12px;
   border-radius: 14px;
   border: 1px solid rgba(70, 200, 255, 0.22);
   background: linear-gradient(180deg, rgba(12, 24, 43, 0.94), rgba(7, 14, 26, 0.96));
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(10px);
-  z-index: 7;
+  pointer-events: auto;
   animation: teachIn 0.24s ease;
 }
 @keyframes teachIn {
-  from { opacity: 0; transform: translate(-50%, 8px); }
-  to   { opacity: 1; transform: translate(-50%, 0); }
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 .teach-sub h4 {
   margin: 0 0 7px;
@@ -815,8 +847,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 @media (max-width: 760px) {
-  .teach-sub { width: 88%; bottom: 108px; }
-  .teach-bar { bottom: 56px; gap: 4px; }
+  .teach-bar { gap: 4px; }
   .teach-bar button { padding: 5px 9px; font-size: 11px; }
 }
 

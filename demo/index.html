@@ -106,18 +106,22 @@
         <div class="narrator-foot" id="narratorSrc">本地讲解 · 数字来自仿真</div>
       </div>
       <!-- 分步讲解：字幕 + 控制条（B 负责，由 assets/teaching_ui.js 驱动） -->
-      <div class="teach-sub" id="teachSub" hidden>
-        <h4 id="teachTitle"></h4>
-        <p id="teachText"></p>
-        <div class="teach-progress"><i id="teachProg"></i></div>
-      </div>
+      <div class="teach-window" id="teachWindow">
+        <div class="teach-sub" id="teachSub" hidden>
+          <h4 id="teachTitle"></h4>
+          <p id="teachText"></p>
+          <div class="teach-progress"><i id="teachProg"></i></div>
+        </div>
 
-      <div class="teach-bar" id="teachBar">
-        <button id="teachStart" class="primary">▶ 开始讲解</button>
-        <button id="teachPrev" disabled>上一步</button>
-        <button id="teachNext" disabled>下一步</button>
-        <button id="teachExit" disabled>退出</button>
-        <span class="teach-step" id="teachStep"></span>
+        <div class="teach-bar" id="teachBar">
+          <span class="teach-grip" id="teachGrip" tabindex="0" role="group"
+            aria-label="移动讲解窗口，方向键移动，Home 键归位" title="拖动讲解窗口">⠿</span>
+          <button id="teachStart" class="primary">▶ 开始讲解</button>
+          <button id="teachPrev" disabled>上一步</button>
+          <button id="teachNext" disabled>下一步</button>
+          <button id="teachExit" disabled>退出</button>
+          <span class="teach-step" id="teachStep"></span>
+        </div>
       </div>
     </div>
 
