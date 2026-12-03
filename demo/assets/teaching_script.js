@@ -11,6 +11,10 @@
  *
  * 内容口径：教学演示量级，依据 NASA Glenn《Beginner's Guide to Aeronautics》
  *          与 CCAR-33 公开条款，每句都能在公开资料里找到对应说明。
+ *
+ * 离线配音同步：修改此处文案后，运行下方命令可同步更新 demo/assets/audio/*.mp3（增量生成）：
+ *   uv run --with edge-tts python3 demo/tools/gen_teaching_audio.py
+ *   若暂未重新生成，前端检测到文案哈希变化会自动回退浏览器实时 TTS，不会念旧文案。
  */
 window.TEACHING_SCRIPT = [
   {
