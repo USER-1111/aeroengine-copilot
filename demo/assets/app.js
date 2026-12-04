@@ -65,20 +65,95 @@
   const chartCanvases = {};
   const chartSeries = {};
   const chartBaseSeries = {};
+  const chartView = {};
+  let chartAnimId = 0;
+  let chartAnimLast = 0;
 
   const CHART_FONT = '"Segoe UI", "Microsoft YaHei", sans-serif';
   const CHART_MONO = '"Cascadia Mono", Consolas, monospace';
 
-  function niceTicks(lo, hi, count) {
-    const raw = Math.max((hi - lo) / count, 1e-9);
-    const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-    const norm = raw / mag;
-    const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
-    const start = Math.floor(lo / step + 1e-9) * step;
-    const end = Math.ceil(hi / step - 1e-9) * step;
-    const out = [];
-    for (let v = start; v <= end + step * 0.5; v += step) out.push(Math.abs(v) < step * 1e-6 ? 0 : v);
-    return out;
+  function niceStep(raw) {
+    const safe = Math.max(raw, 1e-9);
+    const mag = Math.pow(10, Math.floor(Math.log10(safe)));
+    const norm = safe / mag;
+    return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+  }
+
+  function stepDigits(step) {
+    return step >= 1 - 1e-9 ? 0 : step >= 0.1 - 1e-9 ? 1 : 2;
+  }
+
+  function computeTargetBounds(def, data, baseData) {
+    const vals = baseData ? data.concat(baseData).map(d => d.y) : data.map(d => d.y);
+    const rawMin = Math.min(...vals), rawMax = Math.max(...vals);
+    let lo = rawMin, hi = rawMax;
+    if (def.limit !== undefined) { lo = Math.min(lo, def.limit); hi = Math.max(hi, def.limit); }
+    const mid = 0.5 * (lo + hi);
+    const d = Math.max(hi - lo, 0);
+    const ms = Math.max(Math.abs(mid) * (def.minSpan || 0), 1e-6);
+    // 光滑最大值：d 跨过最小跨度 ms 时斜率也连续，不产生拐点跳变
+    const s = 0.5 * (d + ms + Math.hypot(d - ms, 0.15 * ms));
+    let min = mid - 0.5 * s - 0.12 * s;
+    const max = mid + 0.5 * s + 0.20 * s;
+    if (def.floor !== undefined && rawMin >= def.floor && min < def.floor) min = def.floor;
+    return { min, max };
+  }
+
+  function ensureChartAnim() {
+    if (chartAnimId) return;
+    chartAnimLast = performance.now();
+    chartAnimId = requestAnimationFrame(stepChartAnim);
+  }
+
+  function stepChartAnim(now) {
+    chartAnimId = 0;
+    const dt = Math.min(0.05, Math.max(0.001, (now - chartAnimLast) * 0.001));
+    chartAnimLast = now;
+    const k = 1 - Math.exp(-dt * 15);
+    let active = false;
+
+    for (const name of Object.keys(CHART_DEFS)) {
+      const v = chartView[name];
+      if (!v) continue;
+      const span = Math.max(v.targetMax - v.targetMin, 1e-6);
+      const dMin = v.targetMin - v.min;
+      const dMax = v.targetMax - v.max;
+      let dirty = false;
+
+      if (Math.abs(dMin) > span * 2e-4 || Math.abs(dMax) > span * 2e-4) {
+        v.min += dMin * k;
+        v.max += dMax * k;
+        dirty = true;
+        active = true;
+      } else if (dMin !== 0 || dMax !== 0) {
+        v.min = v.targetMin;
+        v.max = v.targetMax;
+        dirty = true;
+      }
+
+      const curSpan = Math.max(v.max - v.min, 1e-6);
+      const intervals = curSpan / v.step;
+      if (intervals < 2.2 || intervals > 5.2) {
+        const nextStep = niceStep(curSpan / 3.4);
+        if (Math.abs(nextStep - v.step) > nextStep * 1e-6) {
+          v.prevStep = v.step;
+          v.step = nextStep;
+          v.stepFade = 0;
+          dirty = true;
+          active = true;
+        }
+      }
+
+      if (v.stepFade < 1) {
+        v.stepFade = Math.min(1, v.stepFade + dt / 0.18);
+        dirty = true;
+        if (v.stepFade < 1) active = true;
+      }
+
+      if (dirty) drawChart(name, true);
+    }
+
+    if (active) chartAnimId = requestAnimationFrame(stepChartAnim);
   }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -110,7 +185,7 @@
     return res.points.map(pt => ({ x: pt.n1, y: pt[key] }));
   }
 
-  function drawChart(name) {
+  function drawChart(name, fromAnim = false) {
     const canvas = chartCanvases[name];
     if (!canvas) return;
     const def = CHART_DEFS[name];
@@ -128,40 +203,59 @@
     const data = chartSeries[name] || sweep(def.key);
     const baseData = state.fault ? chartBaseSeries[name] : null;
 
-    // 纵轴：取整刻度 + 最小相对跨度（避免 1–2% 的波动画成大起大落）
-    const vals = baseData ? data.concat(baseData).map(d => d.y) : data.map(d => d.y);
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    if (def.limit !== undefined) { lo = Math.min(lo, def.limit); hi = Math.max(hi, def.limit); }
-    const mid = (lo + hi) / 2;
-    const minSpan = Math.abs(mid) * (def.minSpan || 0);
-    if (hi - lo < minSpan) { lo = mid - minSpan / 2; hi = mid + minSpan / 2; }
-    const pad = (hi - lo) * 0.08;
-    lo -= pad; hi += pad;
-    if (def.floor !== undefined && Math.min(...vals) >= def.floor && lo < def.floor) lo = def.floor;
-    const ticks = niceTicks(lo, hi, 3);
-    const yMin = ticks[0], yMax = ticks[ticks.length - 1];
-    const step = ticks[1] - ticks[0];
-    const tickDigits = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
+    if (!fromAnim) {
+      const tgt = computeTargetBounds(def, data, baseData);
+      const isStatic = document.body.classList.contains('static');
+      if (!chartView[name] || isStatic) {
+        chartView[name] = {
+          min: tgt.min, max: tgt.max,
+          targetMin: tgt.min, targetMax: tgt.max,
+          step: niceStep((tgt.max - tgt.min) / 3.4),
+          prevStep: 0, stepFade: 1
+        };
+      } else {
+        chartView[name].targetMin = tgt.min;
+        chartView[name].targetMax = tgt.max;
+        ensureChartAnim();
+      }
+    }
 
-    ctx.font = '11px ' + CHART_FONT;
-    const labelW = Math.max(...ticks.map(t => ctx.measureText(t.toFixed(tickDigits)).width));
-    const padL = Math.ceil(labelW) + 10, padR = 10, padT = 10, padB = 20;
+    const view = chartView[name];
+    const yMin = view.min, yMax = view.max;
+    // 固定左边距，防止刻度位数从两位数变三位数时整张图横向跳动
+    const padL = 36, padR = 10, padT = 10, padB = 20;
     const iw = w - padL - padR, ih = h - padT - padB;
 
     const X = (n) => padL + (n - 20) / 80 * iw;
-    const Y = (v) => padT + ih - (v - yMin) / (yMax - yMin) * ih;
+    const Y = (v) => padT + ih - (v - yMin) / Math.max(yMax - yMin, 1e-9) * ih;
 
-    // 网格 + 纵轴刻度
+    // 网格 + 纵轴刻度：随连续坐标轴平滑滑动，靠近上下边界自动渐隐，步长切换时交叉淡入淡出
+    ctx.font = '11px ' + CHART_FONT;
     ctx.lineWidth = 1;
     ctx.textBaseline = 'middle';
-    ticks.forEach((t) => {
-      const yy = Math.round(Y(t)) + 0.5;
-      ctx.strokeStyle = 'rgba(120,155,210,0.10)';
-      ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(w - padR, yy); ctx.stroke();
-      ctx.fillStyle = 'rgba(141,157,187,0.85)';
-      ctx.textAlign = 'right';
-      ctx.fillText(t.toFixed(tickDigits), padL - 6, yy);
-    });
+    ctx.textAlign = 'right';
+
+    function drawTicksForStep(stepVal, weight) {
+      if (!stepVal || weight <= 0.01) return;
+      const digits = stepDigits(stepVal);
+      const firstTick = Math.ceil((yMin - stepVal * 0.02) / stepVal) * stepVal;
+      for (let t = firstTick, guard = 0; t <= yMax + stepVal * 0.02 && guard < 16; t += stepVal, guard++) {
+        const cleanT = Math.abs(t) < stepVal * 1e-6 ? 0 : t;
+        const yy = Y(cleanT);
+        const edgeDist = Math.min(yy - (padT - 2), (padT + ih + 2) - yy);
+        const a = weight * clamp(edgeDist / 14, 0, 1);
+        if (a <= 0.01) continue;
+        ctx.strokeStyle = `rgba(120,155,210,${(0.11 * a).toFixed(3)})`;
+        ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(w - padR, yy); ctx.stroke();
+        ctx.fillStyle = `rgba(141,157,187,${(0.85 * a).toFixed(3)})`;
+        ctx.fillText(cleanT.toFixed(digits), padL - 6, yy);
+      }
+    }
+
+    if (view.stepFade < 1 && view.prevStep > 0) {
+      drawTicksForStep(view.prevStep, 1 - view.stepFade);
+    }
+    drawTicksForStep(view.step, view.stepFade);
 
     // 横轴刻度（N1 %）
     ctx.textBaseline = 'alphabetic';
@@ -174,12 +268,18 @@
     ctx.fillText('100%', w - padR, h - 4);
     ctx.textAlign = 'left';
 
+    // 绘图区裁剪：连续缩放过程中曲线不会越出上下边界压住横轴文字
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL - 2, padT - 2, iw + 4, ih + 4);
+    ctx.clip();
+
     // 红线 / 黄线（颜色与标题文案一致）
     if (def.limit !== undefined) {
       ctx.save();
       ctx.setLineDash([4, 4]);
       ctx.strokeStyle = def.limitColor || 'rgba(255,95,109,0.65)';
-      const ly = Math.round(Y(def.limit)) + 0.5;
+      const ly = Y(def.limit);
       ctx.beginPath(); ctx.moveTo(padL, ly); ctx.lineTo(w - padR, ly); ctx.stroke();
       ctx.restore();
     }
@@ -225,14 +325,15 @@
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
     ctx.stroke();
+    ctx.restore();
 
-    // 当前工作点 + 竖向参考线 + 数值标签
+    // 当前工作点 + 竖向参考线 + 数值标签（居中悬浮，不发生左右/上下跳边）
     const cur = solve(true)[def.key];
-    const cx = X(clamp(state.n1, 20, 100)), cy = Y(cur);
+    const cx = X(clamp(state.n1, 20, 100)), cy = clamp(Y(cur), padT, padT + ih);
     ctx.save();
     ctx.setLineDash([2, 3]);
     ctx.strokeStyle = 'rgba(200,220,255,0.16)';
-    ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, padT); ctx.lineTo(Math.round(cx) + 0.5, padT + ih); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + ih); ctx.stroke();
     ctx.restore();
     ctx.beginPath(); ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(5,10,20,0.92)'; ctx.fill();
@@ -243,11 +344,9 @@
     const tag = fmt(cur, def.digits);
     ctx.font = '600 11px ' + CHART_MONO;
     const tw = ctx.measureText(tag).width + 10;
-    let tx = cx - tw - 9;
-    if (tx < padL + 2) tx = cx + 9;
-    let ty = cy - 19;
-    if (ty < padT) ty = cy + 8;
-    ctx.fillStyle = 'rgba(5,10,20,0.84)';
+    const tx = clamp(cx - tw * 0.5, padL + 1, w - padR - tw - 1);
+    const ty = Math.max(2, cy - 22);
+    ctx.fillStyle = 'rgba(5,10,20,0.86)';
     roundRect(ctx, tx, ty, tw, 16, 4); ctx.fill();
     ctx.fillStyle = def.color;
     ctx.textBaseline = 'middle';
@@ -260,7 +359,7 @@
       const key = CHART_DEFS[name].key;
       chartSeries[name] = sweep(key, true);
       chartBaseSeries[name] = state.fault ? sweep(key, false) : null;
-      drawChart(name);
+      drawChart(name, false);
     }
   }
 
