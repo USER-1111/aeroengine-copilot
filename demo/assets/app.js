@@ -1622,6 +1622,7 @@
 
   const readoutTimers = new Map();
   const readoutRafs = new Map();
+  let presetAnimId = 0;
 
   function signed(v, d = 1) {
     const s = Number(v).toFixed(d);
@@ -1650,7 +1651,7 @@
     }
 
     const isStatic = document.body.classList.contains('static');
-    const jump = Number.isFinite(prevNum) && Number.isFinite(nextNum)
+    const jump = !presetAnimId && Number.isFinite(prevNum) && Number.isFinite(nextNum)
       && Math.abs(nextNum - prevNum) > Math.max(Math.abs(prevNum), 10) * 0.035;
 
     if (!isStatic && jump) {
@@ -1722,7 +1723,10 @@
     });
 
     document.querySelectorAll('.presets button[data-preset]').forEach((b) => {
-      b.classList.toggle('on', b.dataset.preset === 'bird' && state.fault);
+      if (b.dataset.preset === 'bird') {
+        b.classList.toggle('on', state.fault);
+        b.textContent = state.fault ? '清除鸟击' : '注入鸟击';
+      }
     });
 
     redrawCharts();
@@ -1767,6 +1771,10 @@
   }
 
   function setState(patch, opts = {}) {
+    if (presetAnimId && ('n1' in patch || 'h' in patch || 'ma' in patch || 't4' in patch)) {
+      cancelAnimationFrame(presetAnimId);
+      presetAnimId = 0;
+    }
     if (!opts.keepNozzleReference) leaveNozzleReference();
     Object.assign(state, patch);
     $('n1').value = state.n1;
@@ -1784,28 +1792,29 @@
 
   function applyPreset(name, severity = 1) {
     const presets = {
-      idle: { n1: 27, h: 0, ma: 0, t4: 1880, fault: false },
-      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820, fault: false },
-      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920, fault: false },
-      reset: { n1: 85, h: 0, ma: 0.25, t4: 1880, fault: false }
+      idle: { n1: 27, h: 0, ma: 0, t4: 1880 },
+      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820 },
+      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920 },
+      reset: { n1: 85, h: 0, ma: 0.25, t4: 1880, fanD: 1, fault: false, faultId: null, simulationFault: null, severity: 0 }
     };
     if (name === 'bird') {
-      setState(Object.assign({}, EXTRA_DEFAULTS, {
-        n1: 85, h: 1200, ma: 0.32, t4: 1900, fault: true, faultId: 'bird_strike', severity
-      }));
-      highlight('fan');
+      // 鸟击是叠加在当前工况上的独立故障事件：不覆盖 N1/H/Ma/T4，也不强弹部件详情卡（保留 3D 风扇泛红告警）
+      setState({ fault: true, faultId: 'bird_strike', simulationFault: 'bird_strike', severity });
       return 'bird';
     }
-    setState(Object.assign({}, EXTRA_DEFAULTS, name === 'reset' ? { fanD: 1 } : {}, presets[name]));
+    if (!presets[name]) return name;
+    setState(Object.assign({}, EXTRA_DEFAULTS, presets[name]));
     return name;
   }
 
   // 工况平滑过渡：滑杆、曲线、3D 一起"动过去"，而不是"啪"一下跳。
   // 每帧只调 updateUI()，solve() 是微秒级，60fps 完全扛得住。
   function animateTo(target, ms = 1000) {
+    if (presetAnimId) { cancelAnimationFrame(presetAnimId); presetAnimId = 0; }
     leaveNozzleReference();
     const from = { n1: state.n1, h: state.h, ma: state.ma, t4: state.t4 };
     const t0 = performance.now();
+    presetAnimId = -1;
     (function step() {
       const k = Math.min(1, (performance.now() - t0) / ms);
       const e = easeInOut(k);
@@ -1819,17 +1828,20 @@
       $('ma').value = state.ma;
       $('t4').value = state.t4;
       updateUI();
-      if (k < 1) requestAnimationFrame(step);
-      else emitState();          // 过渡结束再广播一次，别让监听者收到一堆中间值
+      if (k < 1) presetAnimId = requestAnimationFrame(step);
+      else {
+        presetAnimId = 0;
+        emitState();          // 过渡结束再广播一次，别让监听者收到一堆中间值
+      }
     })();
   }
 
-  // 平滑版的 applyPreset：只用于 UI 上的一键切换，tools.js 仍可用瞬时的 applyPreset
+  // 平滑版的 applyPreset：只改飞行工况参数，保留当前故障状态（点“复位”才清除故障）
   function smoothPreset(name, ms = 1100) {
     const presets = {
-      idle: { n1: 27, h: 0, ma: 0, t4: 1880, fault: false },
-      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820, fault: false },
-      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920, fault: false },
+      idle: { n1: 27, h: 0, ma: 0, t4: 1880 },
+      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820 },
+      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920 },
       reset: { n1: 85, h: 0, ma: 0.25, t4: 1880, fault: false }
     };
     if (!presets[name]) return name;
@@ -1891,23 +1903,24 @@
     const n = state.n1 / 100;
 
     if (/鸟击|撞鸟|吸鸟|鸟撞/.test(text)) {
-      if (!state.fault) setState({ fault: true });
-      highlight('fan');
+      if (!state.fault) applyPreset('bird');
+      const rf = solve(true);
       return {
         html: `鸟击后风扇叶片会卷边或断裂，<b>流量与效率同时下降</b>（演示按 6% 流量、4% 压比损失折算）。` +
-          `结果是：推力从 <span class="num">${fmt(clean.F, 1)}</span> 掉到 <span class="num">${fmt(r.F, 1)} kN</span>（${pct(r.F, clean.F)}%），` +
-          `EGT 从 <span class="num">${fmt(clean.egt, 0)}</span> 升到 <span class="num">${fmt(r.egt, 0)} °C</span>，` +
-          `风扇喘振裕度掉到 <span class="num">${fmt(r.smFan, 1)}%</span>。<br>` +
+          `结果是：推力从 <span class="num">${fmt(clean.F, 1)}</span> 掉到 <span class="num">${fmt(rf.F, 1)} kN</span>（${pct(rf.F, clean.F)}%），` +
+          `EGT 从 <span class="num">${fmt(clean.egt, 0)}</span> 升到 <span class="num">${fmt(rf.egt, 0)} °C</span>，` +
+          `风扇喘振裕度掉到 <span class="num">${fmt(rf.smFan, 1)}%</span>。<br>` +
           `处置顺序：<b>收油门降 N1</b> → 监控 EGT 与振动 → 落地孔探（borescope）检查叶片。`,
-        calls: ['set_condition({fault:"bird_strike"})', 'inject_fault("fan_damage")', 'highlight_part("fan")', 'run_simulation()'],
+        calls: ['inject_fault("bird_strike")', 'run_simulation()'],
         cite: KB.ntsb + '；' + KB.nasa
       };
     }
 
     if (/复位|恢复|清除|修好/.test(text)) {
-      if (state.fault) setState({ fault: false });
+      if (state.fault) window.ENGINE_UI.clearBirdStrike();
+      const rh = solve(true);
       return {
-        html: `已复位到健康构型：推力 <span class="num">${fmt(r.F, 1)} kN</span>、EGT <span class="num">${fmt(r.egt, 0)} °C</span>、裕度 <span class="num">${fmt(r.smHpc, 1)}%</span>。`,
+        html: `已复位到健康构型：推力 <span class="num">${fmt(rh.F, 1)} kN</span>、EGT <span class="num">${fmt(rh.egt, 0)} °C</span>、裕度 <span class="num">${fmt(rh.smHpc, 1)}%</span>。`,
         calls: ['clear_fault()', 'run_simulation()']
       };
     }
@@ -2197,17 +2210,22 @@
       });
     }
 
-    // 预设
+    // 预设与故障事件
     document.querySelectorAll('.presets button').forEach((b) => {
       b.addEventListener('click', () => {
         const name = b.dataset.preset;
         if (name === 'bird') {
-          applyPreset('bird');
-          addMsg('bot', '已注入鸟击：风扇受损、流量与效率下降。看曲线和 3D 高亮，再问我“为什么推力下降”。',
-            { calls: ['inject_fault("fan_damage")', 'highlight_part("fan")'] });
+          if (state.fault) {
+            window.ENGINE_UI.clearBirdStrike();
+            addMsg('bot', '已清除鸟击故障，保持当前工况参数。', { calls: ['clear_bird_strike()'] });
+          } else {
+            applyPreset('bird');
+            addMsg('bot', '已在当前工况注入鸟击：风扇受损、流量与效率下降。看曲线对比虚线与 3D 风扇泛红，再问我“为什么推力下降”。',
+              { calls: ['inject_fault("bird_strike")'] });
+          }
         } else if (name === 'reset') {
           applyPreset('reset');
-          addMsg('bot', '已复位到健康构型。', { calls: ['clear_fault()'] });
+          addMsg('bot', '已复位到基准工况并清除故障。', { calls: ['set_condition({preset:"reset"})', 'clear_fault()'] });
         } else {
           smoothPreset(name, 1100);
         }
