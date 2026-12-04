@@ -40,6 +40,7 @@
         <div>
           <h2>双轴分开排气涡扇 · 剖视</h2>
           <p class="muted">5 个部件可点击 · 拖动剖切面看内部</p>
+          <span class="shock-legend" id="shockLegend" hidden>尾喷激波环 · 教学示意</span>
         </div>
         <div class="part-chips" id="partChips"></div>
       </div>
@@ -69,6 +70,10 @@
             <span>配音</span>
           </label>
           <button id="camHome" class="foot-btn" type="button" title="回到整机全景（快捷键 R）">⤢ 归位</button>
+          <label class="cutaway flow-toggle">
+            <input id="shellOn" type="checkbox" checked title="显示短舱、机匣与尾喷管外壁">
+            <span>外壳</span>
+          </label>
         </div>
         <div class="foot-side">
           <div class="temp-legend" id="tempLegend">
@@ -101,35 +106,39 @@
         <div class="narrator-foot" id="narratorSrc">本地讲解 · 数字来自仿真</div>
       </div>
       <!-- 分步讲解：字幕 + 控制条（B 负责，由 assets/teaching_ui.js 驱动） -->
-      <div class="teach-sub" id="teachSub" hidden>
-        <h4 id="teachTitle"></h4>
-        <p id="teachText"></p>
-        <div class="teach-progress"><i id="teachProg"></i></div>
-      </div>
+      <div class="teach-window" id="teachWindow">
+        <div class="teach-sub" id="teachSub" hidden>
+          <h4 id="teachTitle"></h4>
+          <p id="teachText"></p>
+          <div class="teach-progress"><i id="teachProg"></i></div>
+        </div>
 
-      <div class="teach-bar" id="teachBar">
-        <button id="teachStart" class="primary">▶ 开始讲解</button>
-        <button id="teachPrev" disabled>上一步</button>
-        <button id="teachNext" disabled>下一步</button>
-        <button id="teachExit" disabled>退出</button>
-        <span class="teach-step" id="teachStep"></span>
+        <div class="teach-bar" id="teachBar">
+          <span class="teach-grip" id="teachGrip" tabindex="0" role="group"
+            aria-label="移动讲解窗口，方向键移动，Home 键归位" title="拖动讲解窗口">⠿</span>
+          <button id="teachStart" class="primary">▶ 开始讲解</button>
+          <button id="teachPrev" disabled>上一步</button>
+          <button id="teachNext" disabled>下一步</button>
+          <button id="teachExit" disabled>退出</button>
+          <span class="teach-step" id="teachStep"></span>
+        </div>
       </div>
     </div>
 
     <div class="charts" id="teachingCharts">
-      <article class="chart-card">
-        <header><h3>推力</h3><span>kN · 随 N1</span></header>
+      <article class="chart-card" data-series="thrust">
+        <header><h3>推力</h3><span>kN</span></header>
         <canvas data-chart="thrust"></canvas>
       </article>
-      <article class="chart-card">
+      <article class="chart-card" data-series="egt">
         <header><h3>排气温度 EGT</h3><span>°C · 红线 950</span></header>
         <canvas data-chart="egt"></canvas>
       </article>
-      <article class="chart-card">
+      <article class="chart-card" data-series="sfc">
         <header><h3>耗油率 SFC</h3><span>kg/(kN·h)</span></header>
         <canvas data-chart="sfc"></canvas>
       </article>
-      <article class="chart-card">
+      <article class="chart-card" data-series="sm">
         <header><h3>喘振裕度</h3><span>% · 黄线 10</span></header>
         <canvas data-chart="sm"></canvas>
       </article>
@@ -175,22 +184,29 @@
       </div>
 
       <div class="controls-scroll" role="region" aria-labelledby="controlsTitle" tabindex="0">
+      <div class="readouts" aria-live="polite">
+        <div data-metric="thrust"><span id="thrustLabel">推力</span><b id="oF">–</b><i>kN</i><em class="delta" id="dF"></em></div>
+        <div id="referenceFlowReadout" hidden><span>整机入口流量</span><b id="oInletFlow">–</b><i>kg/s</i></div>
+        <div data-teaching-readout data-metric="egt"><span>排气 EGT</span><b id="oEgt">–</b><i>°C</i><em class="delta" id="dEgt"></em></div>
+        <div data-teaching-readout data-metric="sfc"><span>耗油 SFC</span><b id="oSfc">–</b><i>kg/kN·h</i><em class="delta" id="dSfc"></em></div>
+        <div data-teaching-readout data-metric="sm"><span>喘振裕度</span><b id="oSm">–</b><i>%</i><em class="delta" id="dSm"></em></div>
+      </div>
       <div class="sliders" id="teachingSliders">
         <label>
           <span>油门 N1 <b id="vN1">85%</b></span>
-          <input id="n1" type="range" min="20" max="100" step="0.5" value="85">
+          <input id="n1" type="range" min="20" max="100" step="0.2" value="85">
         </label>
         <label>
           <span>高度 H <b id="vH">0 m</b></span>
-          <input id="h" type="range" min="0" max="11000" step="100" value="0">
+          <input id="h" type="range" min="0" max="11000" step="25" value="0">
         </label>
         <label>
           <span>马赫数 Ma <b id="vMa">0.25</b></span>
-          <input id="ma" type="range" min="0" max="0.85" step="0.01" value="0.25">
+          <input id="ma" type="range" min="0" max="0.85" step="0.005" value="0.25">
         </label>
         <label>
           <span>涡轮前温度 T4 <b id="vT4">1880 K</b></span>
-          <input id="t4" type="range" min="1600" max="1950" step="5" value="1880">
+          <input id="t4" type="range" min="1600" max="1950" step="1" value="1880">
         </label>
       </div>
 
@@ -198,13 +214,6 @@
         <strong>标准巡航 · pyCycle 参考涡扇</strong>
         <span>高度 35,000 ft（10,668 m） · Ma 0.80 · T4 1,587 K</span>
         <button type="button" id="exitNozzleReference">回到教学工况</button>
-      </div>
-      <div class="readouts">
-        <div><span id="thrustLabel">推力</span><b id="oF">–</b><i>kN</i></div>
-        <div id="referenceFlowReadout" hidden><span>整机入口流量</span><b id="oInletFlow">–</b><i>kg/s</i></div>
-        <div data-teaching-readout><span>EGT</span><b id="oEgt">–</b><i>°C</i></div>
-        <div data-teaching-readout><span>SFC</span><b id="oSfc">–</b><i>kg/(kN·h)</i></div>
-        <div data-teaching-readout><span>裕度</span><b id="oSm">–</b><i>%</i></div>
       </div>
 
       <div class="presets">

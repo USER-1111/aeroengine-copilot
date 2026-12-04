@@ -53,15 +53,118 @@
   // 4. 图表
   // ============================================================
 
+  // 色彩语义：青 = 性能，橙 = 温度，绿 = 安全裕度；SFC 用低饱和青，避免引入孤立的第五种色相。
+  // minSpan：纵轴最小相对跨度（占均值的比例），防止 1–2% 的小波动被放大成“过山车”。
   const CHART_DEFS = {
-    thrust: { key: 'F', color: '#46c8ff', fill: 'rgba(70,200,255,0.16)', unit: 'kN', digits: 0 },
-    egt: { key: 'egt', color: '#ff9a5c', fill: 'rgba(255,154,92,0.14)', unit: '°C', digits: 0, limit: 950 },
-    sfc: { key: 'sfc', color: '#a78bfa', fill: 'rgba(167,139,250,0.14)', unit: 'kg/(kN·h)', digits: 0 },
-    sm: { key: 'smHpc', color: '#4ade9b', fill: 'rgba(74,222,155,0.14)', unit: '%', digits: 1, limit: 10 }
+    thrust: { key: 'F', color: '#46c8ff', fill: 'rgba(70,200,255,0.16)', unit: 'kN', digits: 0, minSpan: 0.2, floor: 0 },
+    egt: { key: 'egt', color: '#ff9a5c', fill: 'rgba(255,154,92,0.14)', unit: '°C', digits: 0, limit: 950, limitColor: 'rgba(255,95,109,0.7)', minSpan: 0.2 },
+    sfc: { key: 'sfc', color: '#8fb8de', fill: 'rgba(143,184,222,0.12)', unit: 'kg/(kN·h)', digits: 0, minSpan: 0.12 },
+    sm: { key: 'smHpc', color: '#4ade9b', fill: 'rgba(74,222,155,0.14)', unit: '%', digits: 1, limit: 10, limitColor: 'rgba(245,196,81,0.75)', minSpan: 0.3, floor: 0 }
   };
 
   const chartCanvases = {};
   const chartSeries = {};
+  const chartBaseSeries = {};
+  const chartView = {};
+  let chartAnimId = 0;
+  let chartAnimLast = 0;
+
+  const CHART_FONT = '"Segoe UI", "Microsoft YaHei", sans-serif';
+  const CHART_MONO = '"Cascadia Mono", Consolas, monospace';
+
+  function niceStep(raw) {
+    const safe = Math.max(raw, 1e-9);
+    const mag = Math.pow(10, Math.floor(Math.log10(safe)));
+    const norm = safe / mag;
+    return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
+  }
+
+  function stepDigits(step) {
+    return step >= 1 - 1e-9 ? 0 : step >= 0.1 - 1e-9 ? 1 : 2;
+  }
+
+  function computeTargetBounds(def, data, baseData) {
+    const vals = baseData ? data.concat(baseData).map(d => d.y) : data.map(d => d.y);
+    const rawMin = Math.min(...vals), rawMax = Math.max(...vals);
+    let lo = rawMin, hi = rawMax;
+    if (def.limit !== undefined) { lo = Math.min(lo, def.limit); hi = Math.max(hi, def.limit); }
+    const mid = 0.5 * (lo + hi);
+    const d = Math.max(hi - lo, 0);
+    const ms = Math.max(Math.abs(mid) * (def.minSpan || 0), 1e-6);
+    // 光滑最大值：d 跨过最小跨度 ms 时斜率也连续，不产生拐点跳变
+    const s = 0.5 * (d + ms + Math.hypot(d - ms, 0.15 * ms));
+    let min = mid - 0.5 * s - 0.12 * s;
+    const max = mid + 0.5 * s + 0.20 * s;
+    if (def.floor !== undefined && rawMin >= def.floor && min < def.floor) min = def.floor;
+    return { min, max };
+  }
+
+  function ensureChartAnim() {
+    if (chartAnimId) return;
+    chartAnimLast = performance.now();
+    chartAnimId = requestAnimationFrame(stepChartAnim);
+  }
+
+  function stepChartAnim(now) {
+    chartAnimId = 0;
+    const dt = Math.min(0.05, Math.max(0.001, (now - chartAnimLast) * 0.001));
+    chartAnimLast = now;
+    const k = 1 - Math.exp(-dt * 15);
+    let active = false;
+
+    for (const name of Object.keys(CHART_DEFS)) {
+      const v = chartView[name];
+      if (!v) continue;
+      const span = Math.max(v.targetMax - v.targetMin, 1e-6);
+      const dMin = v.targetMin - v.min;
+      const dMax = v.targetMax - v.max;
+      let dirty = false;
+
+      if (Math.abs(dMin) > span * 2e-4 || Math.abs(dMax) > span * 2e-4) {
+        v.min += dMin * k;
+        v.max += dMax * k;
+        dirty = true;
+        active = true;
+      } else if (dMin !== 0 || dMax !== 0) {
+        v.min = v.targetMin;
+        v.max = v.targetMax;
+        dirty = true;
+      }
+
+      const curSpan = Math.max(v.max - v.min, 1e-6);
+      const intervals = curSpan / v.step;
+      if (intervals < 2.2 || intervals > 5.2) {
+        const nextStep = niceStep(curSpan / 3.4);
+        if (Math.abs(nextStep - v.step) > nextStep * 1e-6) {
+          v.prevStep = v.step;
+          v.step = nextStep;
+          v.stepFade = 0;
+          dirty = true;
+          active = true;
+        }
+      }
+
+      if (v.stepFade < 1) {
+        v.stepFade = Math.min(1, v.stepFade + dt / 0.18);
+        dirty = true;
+        if (v.stepFade < 1) active = true;
+      }
+
+      if (dirty) drawChart(name, true);
+    }
+
+    if (active) chartAnimId = requestAnimationFrame(stepChartAnim);
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
 
   function sweep(key, withFault = true) {
     const res = SIM.sweepN1({
@@ -82,7 +185,7 @@
     return res.points.map(pt => ({ x: pt.n1, y: pt[key] }));
   }
 
-  function drawChart(name) {
+  function drawChart(name, fromAnim = false) {
     const canvas = chartCanvases[name];
     if (!canvas) return;
     const def = CHART_DEFS[name];
@@ -98,47 +201,105 @@
     ctx.clearRect(0, 0, w, h);
 
     const data = chartSeries[name] || sweep(def.key);
-    const padL = 34, padR = 10, padT = 12, padB = 18;
+    const baseData = state.fault ? chartBaseSeries[name] : null;
+
+    if (!fromAnim) {
+      const tgt = computeTargetBounds(def, data, baseData);
+      const isStatic = document.body.classList.contains('static');
+      if (!chartView[name] || isStatic) {
+        chartView[name] = {
+          min: tgt.min, max: tgt.max,
+          targetMin: tgt.min, targetMax: tgt.max,
+          step: niceStep((tgt.max - tgt.min) / 3.4),
+          prevStep: 0, stepFade: 1
+        };
+      } else {
+        chartView[name].targetMin = tgt.min;
+        chartView[name].targetMax = tgt.max;
+        ensureChartAnim();
+      }
+    }
+
+    const view = chartView[name];
+    const yMin = view.min, yMax = view.max;
+    // 固定左边距，防止刻度位数从两位数变三位数时整张图横向跳动
+    const padL = 36, padR = 10, padT = 10, padB = 20;
     const iw = w - padL - padR, ih = h - padT - padB;
 
-    let vals = data.map(d => d.y);
-    let yMin = Math.min(...vals), yMax = Math.max(...vals);
-    if (def.limit !== undefined) {
-      yMin = Math.min(yMin, def.limit);
-      yMax = Math.max(yMax, def.limit);
-    }
-    const span = Math.max(yMax - yMin, 1e-6);
-    yMin -= span * 0.12;
-    yMax += span * 0.12;
-
     const X = (n) => padL + (n - 20) / 80 * iw;
-    const Y = (v) => padT + ih - (v - yMin) / (yMax - yMin) * ih;
+    const Y = (v) => padT + ih - (v - yMin) / Math.max(yMax - yMin, 1e-9) * ih;
 
-    // grid
-    ctx.strokeStyle = 'rgba(120,155,210,0.12)';
+    // 网格 + 纵轴刻度：随连续坐标轴平滑滑动，靠近上下边界自动渐隐，步长切换时交叉淡入淡出
+    ctx.font = '11px ' + CHART_FONT;
     ctx.lineWidth = 1;
-    ctx.font = '9px "Segoe UI", sans-serif';
-    ctx.fillStyle = 'rgba(141,157,187,0.72)';
-    for (let g = 0; g <= 3; g++) {
-      const yy = padT + ih * g / 3;
-      ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(w - padR, yy); ctx.stroke();
-      const val = yMax - (yMax - yMin) * g / 3;
-      ctx.fillText(Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(1), 4, yy + 3);
-    }
-    ctx.fillText('20', padL - 5, h - 5);
-    ctx.fillText('60', padL + iw * 0.5 - 6, h - 5);
-    ctx.fillText('100', w - padR - 12, h - 5);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
 
-    // limit line
+    function drawTicksForStep(stepVal, weight) {
+      if (!stepVal || weight <= 0.01) return;
+      const digits = stepDigits(stepVal);
+      const firstTick = Math.ceil((yMin - stepVal * 0.02) / stepVal) * stepVal;
+      for (let t = firstTick, guard = 0; t <= yMax + stepVal * 0.02 && guard < 16; t += stepVal, guard++) {
+        const cleanT = Math.abs(t) < stepVal * 1e-6 ? 0 : t;
+        const yy = Y(cleanT);
+        const edgeDist = Math.min(yy - (padT - 2), (padT + ih + 2) - yy);
+        const a = weight * clamp(edgeDist / 14, 0, 1);
+        if (a <= 0.01) continue;
+        ctx.strokeStyle = `rgba(120,155,210,${(0.11 * a).toFixed(3)})`;
+        ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(w - padR, yy); ctx.stroke();
+        ctx.fillStyle = `rgba(141,157,187,${(0.85 * a).toFixed(3)})`;
+        ctx.fillText(cleanT.toFixed(digits), padL - 6, yy);
+      }
+    }
+
+    if (view.stepFade < 1 && view.prevStep > 0) {
+      drawTicksForStep(view.prevStep, 1 - view.stepFade);
+    }
+    drawTicksForStep(view.step, view.stepFade);
+
+    // 横轴刻度（N1 %）
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = 'rgba(141,157,187,0.78)';
+    ctx.textAlign = 'left';
+    ctx.fillText('N1 20%', padL, h - 4);
+    ctx.textAlign = 'center';
+    ctx.fillText('60%', X(60), h - 4);
+    ctx.textAlign = 'right';
+    ctx.fillText('100%', w - padR, h - 4);
+    ctx.textAlign = 'left';
+
+    // 绘图区裁剪：连续缩放过程中曲线不会越出上下边界压住横轴文字
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL - 2, padT - 2, iw + 4, ih + 4);
+    ctx.clip();
+
+    // 红线 / 黄线（颜色与标题文案一致）
     if (def.limit !== undefined) {
       ctx.save();
       ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = 'rgba(255,95,109,0.55)';
-      ctx.beginPath(); ctx.moveTo(padL, Y(def.limit)); ctx.lineTo(w - padR, Y(def.limit)); ctx.stroke();
+      ctx.strokeStyle = def.limitColor || 'rgba(255,95,109,0.65)';
+      const ly = Y(def.limit);
+      ctx.beginPath(); ctx.moveTo(padL, ly); ctx.lineTo(w - padR, ly); ctx.stroke();
       ctx.restore();
     }
 
-    // area
+    // 故障对比：叠加健康基准虚线，直观看出鸟击前后的偏移
+    if (baseData && baseData.length) {
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(185,205,235,0.32)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      baseData.forEach((d, i) => {
+        const x = X(d.x), y = Y(d.y);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 面积填充
     ctx.beginPath();
     data.forEach((d, i) => {
       const x = X(d.x), y = Y(d.y);
@@ -154,32 +315,51 @@
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // line
+    // 主曲线（不加发光）
     ctx.beginPath();
     data.forEach((d, i) => {
       const x = X(d.x), y = Y(d.y);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.strokeStyle = def.color;
-    ctx.lineWidth = 1.8;
-    ctx.shadowColor = def.color;
-    ctx.shadowBlur = 8;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
     ctx.stroke();
-    ctx.shadowBlur = 0;
+    ctx.restore();
 
-    // current point
+    // 当前工作点 + 竖向参考线 + 数值标签（居中悬浮，不发生左右/上下跳边）
     const cur = solve(true)[def.key];
-    const cx = X(clamp(state.n1, 20, 100)), cy = Y(cur);
-    ctx.beginPath(); ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
+    const cx = X(clamp(state.n1, 20, 100)), cy = clamp(Y(cur), padT, padT + ih);
+    ctx.save();
+    ctx.setLineDash([2, 3]);
+    ctx.strokeStyle = 'rgba(200,220,255,0.16)';
+    ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + ih); ctx.stroke();
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(cx, cy, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(5,10,20,0.92)'; ctx.fill();
+    ctx.strokeStyle = def.color; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, 3, 0, Math.PI * 2);
     ctx.fillStyle = def.color; ctx.fill();
-    ctx.beginPath(); ctx.arc(cx, cy, 8, 0, Math.PI * 2);
-    ctx.strokeStyle = def.color; ctx.globalAlpha = 0.35; ctx.stroke(); ctx.globalAlpha = 1;
+
+    const tag = fmt(cur, def.digits);
+    ctx.font = '600 11px ' + CHART_MONO;
+    const tw = ctx.measureText(tag).width + 10;
+    const tx = clamp(cx - tw * 0.5, padL + 1, w - padR - tw - 1);
+    const ty = Math.max(2, cy - 22);
+    ctx.fillStyle = 'rgba(5,10,20,0.86)';
+    roundRect(ctx, tx, ty, tw, 16, 4); ctx.fill();
+    ctx.fillStyle = def.color;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tag, tx + 5, ty + 8.5);
+    ctx.textBaseline = 'alphabetic';
   }
 
   function redrawCharts() {
     for (const name of Object.keys(CHART_DEFS)) {
-      chartSeries[name] = sweep(CHART_DEFS[name].key);
-      drawChart(name);
+      const key = CHART_DEFS[name].key;
+      chartSeries[name] = sweep(key, true);
+      chartBaseSeries[name] = state.fault ? sweep(key, false) : null;
+      drawChart(name, false);
     }
   }
 
@@ -200,12 +380,14 @@
   let parts = {};
   let partMeshes = [];
   const caseMeshes = {};      // 机匣/外壳：跟着部件走、能接住点击，但不参与转子自转
+  const shellMeshes = [];
   let labels = {};
   let jet;
+  let shockCells;
   let nacelleMesh = null;     // 短舱：不在 5 个部件组里，爆炸/剖切时要单独处理
   let faultT = 0;
   let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
-  let orbit = { theta: 0.95, phi: 1.24, r: 9.6, target: { x: 0.1, y: 0.05, z: 0 } };
+  let orbit = { theta: 1.08, phi: 1.22, r: 6.9, target: { x: 0.18, y: -0.10, z: 0 } };
   let autoSpin = 0;
 
   // ============================================================
@@ -215,7 +397,7 @@
   // 相机预设：theta/phi 是球坐标角度，r 是距离，target 是看向的点。
   // 各部件是沿 X 轴躺着的，x 值取自 buildEngine 里的 partAnchors。
   const CAM_PRESETS = {
-    overview:  { theta: 0.95, phi: 1.24, r: 9.6, target: { x: 0.10, y: 0.05, z: 0 } },
+    overview:  { theta: 1.08, phi: 1.22, r: 6.9, target: { x: 0.18, y: -0.10, z: 0 } },
     fan:       { theta: 1.30, phi: 1.34, r: 4.2, target: { x: -2.45, y: 0.50, z: 0 } },
     lpc:       { theta: 1.20, phi: 1.30, r: 4.0, target: { x: -1.15, y: 0.45, z: 0 } },
     combustor: { theta: 1.05, phi: 1.28, r: 3.6, target: { x: 0.20, y: 0.35, z: 0 } },
@@ -287,10 +469,6 @@
       // 机匣跟着自己的部件走，不然炸开后叶片飞了、壳子还钉在原地
       (caseMeshes[key] || []).forEach((m) => { m.position.x = m.userData.baseX + dx; });
     });
-    // 尾焰跟着尾喷管走，避免炸开后悬在原地（透明度在 update3D 里随 k 淡出）
-    if (jet) {
-      jet.position.x = 3.45 + (EXPLODE_OFFSET.nozzle || 0) * k * 1.6;
-    }
     // 短舱是半透明的外壳，炸开时要淡下去，否则看着像没动
     if (nacelleMesh && nacelleMesh.material) {
       nacelleMesh.material.opacity = 0.28 * (1 - 0.7 * k);
@@ -398,13 +576,18 @@
     renderer.localClippingEnabled = true;
     host.appendChild(renderer.domElement);
 
-    scene.add(new THREE.HemisphereLight(0xa8c8ff, 0x0a1120, 1.05));
+    scene.add(new THREE.HemisphereLight(0xb2d0ff, 0x0a1120, 1.1));
 
-    const key = new THREE.DirectionalLight(0xffffff, 2.1);
+    const key = new THREE.DirectionalLight(0xffffff, 2.2);
     key.position.set(7, 9, 8);
     scene.add(key);
 
-    const rim = new THREE.PointLight(0x46c8ff, 38, 26, 2);
+    // 轮廓逆光：把短舱与机匣上沿从深色背景里剥离出来
+    const rimDir = new THREE.DirectionalLight(0xaee4ff, 1.35);
+    rimDir.position.set(-4, 6, -8);
+    scene.add(rimDir);
+
+    const rim = new THREE.PointLight(0x46c8ff, 34, 24, 2);
     rim.position.set(-7, 3, -7);
     scene.add(rim);
 
@@ -412,25 +595,32 @@
     warm.position.set(5, -2, 5);
     scene.add(warm);
 
-    const fill = new THREE.DirectionalLight(0x9fd8ff, 0.85);
+    const fill = new THREE.DirectionalLight(0x9fd8ff, 0.9);
     fill.position.set(-6, 4, 9);
     scene.add(fill);
 
-    // 地面圆台与光环
-    const disc = new THREE.Mesh(
-      new THREE.CircleGeometry(7.4, 64),
-      new THREE.MeshBasicMaterial({ color: 0x081426, transparent: true, opacity: 0.85 })
+    // 工程基准线：淡轴线 + 五个部件截面刻度，取代原本抢戏的粗蓝椭圆光环
+    const datumY = -1.42;
+    const datumPts = [
+      new THREE.Vector3(-3.6, datumY, 0), new THREE.Vector3(3.8, datumY, 0),
+      new THREE.Vector3(0.18, datumY, -2.2), new THREE.Vector3(0.18, datumY, 2.2)
+    ];
+    [-2.45, -1.15, 0.2, 1.15, 2.55].forEach((sx) => {
+      datumPts.push(new THREE.Vector3(sx, datumY, -0.32), new THREE.Vector3(sx, datumY, 0.32));
+    });
+    const datumGeo = new THREE.BufferGeometry().setFromPoints(datumPts);
+    const datumLines = new THREE.LineSegments(
+      datumGeo,
+      new THREE.LineBasicMaterial({ color: 0x5c8ec2, transparent: true, opacity: 0.22 })
     );
-    disc.rotation.x = -Math.PI / 2;
-    disc.position.y = -1.55;
-    scene.add(disc);
+    scene.add(datumLines);
 
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(4.1, 4.16, 96),
-      new THREE.MeshBasicMaterial({ color: 0x2a6f9e, transparent: true, opacity: 0.5, side: THREE.DoubleSide })
+      new THREE.RingGeometry(3.45, 3.465, 96),
+      new THREE.MeshBasicMaterial({ color: 0x4c7fb4, transparent: true, opacity: 0.14, side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
-    ring.position.y = -1.54;
+    ring.position.set(0.18, datumY, 0);
     scene.add(ring);
 
     clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1.3 - 1.55 * state.cut);
@@ -438,6 +628,7 @@
     engineRoot = new THREE.Group();
     scene.add(engineRoot);
     buildEngine();
+    updateShellVisibility($('shellOn').checked);
     buildDuctExperiment();
     updateDuctExperiment();
 
@@ -452,6 +643,7 @@
       const el = document.createElement('div');
       el.className = 'engine-label';
       el.textContent = PART_META[k].name;
+      el.addEventListener('click', () => highlight(k, true));
       layer.appendChild(el);
       labels[k] = el;
     });
@@ -600,7 +792,12 @@
     mesh.userData.baseX = mesh.position.x;
     if (!caseMeshes[key]) caseMeshes[key] = [];
     caseMeshes[key].push(mesh);
+    shellMeshes.push(mesh);
     return register(mesh);
+  }
+
+  function updateShellVisibility(visible) {
+    shellMeshes.forEach((mesh) => { mesh.visible = visible; });
   }
 
   function forEachPartMesh(key, fn) {
@@ -640,6 +837,7 @@
     lip.rotation.y = Math.PI / 2;
     lip.position.x = -3.06;
     engineRoot.add(lip);
+    shellMeshes.push(nacelle, nacelleEdges, lip);
 
     // 短舱框线
     [[-2.5, 1.16], [0, 1.13], [2.0, 0.9]].forEach(([x, r]) => {
@@ -650,6 +848,7 @@
       ring.rotation.y = Math.PI / 2;
       ring.position.x = x;
       engineRoot.add(ring);
+      shellMeshes.push(ring);
     });
 
     // 主轴
@@ -704,6 +903,7 @@
       flange.rotation.y = Math.PI / 2;
       flange.position.x = x;
       engineRoot.add(flange);
+      shellMeshes.push(flange);
     });
 
     // 风扇机匣
@@ -862,6 +1062,7 @@
     cone.rotation.z = Math.PI / 2;
     cone.position.x = 2.55;
     noz.add(register(cone));
+    shellMeshes.push(cone);
 
     const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.035, 10, 40), nozMat);
     ring2.rotation.y = Math.PI / 2;
@@ -889,18 +1090,58 @@
     throatOutline('nozzle-current', NOZZLE_OUTER_RADIUS, 0x42c8ff, 0);
     noz.add(nozzleRings);
 
-    // 尾焰
+    // 尾喷从出口延伸。作为尾喷管的子对象，爆炸视图下自动跟随部件。
+    const plumeGeometry = new THREE.ConeGeometry(0.25, 1, 36, 12, true).translate(0, 0.5, 0);
+    const plumePositions = plumeGeometry.attributes.position;
+    const plumeColors = new Float32Array(plumePositions.count * 4);
+    for (let i = 0; i < plumePositions.count; i++) {
+      const distance = clamp(plumePositions.getY(i), 0, 1);
+      plumeColors.set([1, 1, 1, (1 - distance) ** 1.7], i * 4);
+    }
+    plumeGeometry.setAttribute('color', new THREE.BufferAttribute(plumeColors, 4));
     jet = new THREE.Mesh(
-      new THREE.ConeGeometry(0.22, 1.1, 24, 1, true),
+      plumeGeometry,
       new THREE.MeshBasicMaterial({
-        color: 0x5fc8ff, transparent: true, opacity: 0.16,
+        color: 0x5fc8ff, vertexColors: true, transparent: true,
         blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
       })
     );
     jet.rotation.z = -Math.PI / 2;
-    jet.position.x = 3.45;
-    engineRoot.add(jet);
-    jet.userData.baseScale = 1;
+    jet.position.x = ring2.position.x + 0.025;
+    jet.userData.fixedColor = true;
+    noz.add(jet);
+
+    shockCells = new THREE.Group();
+    shockCells.position.x = jet.position.x;
+    shockCells.visible = false;
+    const cellProfile = [
+      [0.77, -0.5], [0.72, -0.4], [0.60, -0.28], [0.39, -0.15], [0.24, -0.06],
+      [0.22, 0], [0.27, 0.07], [0.42, 0.17], [0.57, 0.29], [0.65, 0.4], [0.67, 0.5]
+    ].map(([radius, x]) => new THREE.Vector2(radius, x));
+    const cellGeometry = new THREE.LatheGeometry(cellProfile, 40).rotateZ(-Math.PI / 2);
+    const cellPositions = cellGeometry.attributes.position;
+    const cellColors = new Float32Array(cellPositions.count * 4);
+    for (let i = 0; i < cellPositions.count; i++) {
+      const edgeFade = 1 - 2 * Math.abs(cellPositions.getX(i));
+      cellColors.set([1, 1, 1, Math.max(0, edgeFade)], i * 4);
+    }
+    cellGeometry.setAttribute('color', new THREE.BufferAttribute(cellColors, 4));
+    const rimGeometry = new THREE.TorusGeometry(0.28, 0.036, 12, 40).rotateY(Math.PI / 2);
+    const glowMaterial = (color) => new THREE.MeshBasicMaterial({
+      color, transparent: true, blending: THREE.AdditiveBlending,
+      depthWrite: false, toneMapped: false
+    });
+    for (let i = 0; i < 3; i++) {
+      const cell = new THREE.Mesh(cellGeometry, glowMaterial(0xff7853));
+      cell.material.vertexColors = true;
+      cell.material.side = THREE.DoubleSide;
+      const rim = new THREE.Mesh(rimGeometry, glowMaterial(0xffbd78));
+      cell.userData.fixedColor = true;
+      rim.userData.fixedColor = true;
+      cell.add(rim);
+      shockCells.add(cell);
+    }
+    noz.add(shockCells);
 
     engineRoot.position.y = 0.1;
   }
@@ -955,6 +1196,7 @@
     });
     renderPartCard(key, solve(true), requestNarration);
     document.querySelectorAll('.chip').forEach((el) => el.classList.toggle('on', el.dataset.part === key));
+    PART_KEYS.forEach((k) => { if (labels[k]) labels[k].classList.toggle('active', k === key); });
   }
 
   function clearHighlight() {
@@ -970,6 +1212,7 @@
     });
     $('partCard').hidden = true;
     document.querySelectorAll('.chip').forEach((el) => el.classList.remove('on'));
+    PART_KEYS.forEach((k) => { if (labels[k]) labels[k].classList.remove('active'); });
   }
 
   function showPartNarration(text, status, generated = false) {
@@ -1078,7 +1321,7 @@
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       ray.setFromCamera(ndc, camera);
-      const hits = ray.intersectObjects(partMeshes, false);
+      const hits = ray.intersectObjects(partMeshes.filter(mesh => mesh.visible), false);
       if (!hits.length) { clearHighlight(); return; }
       let o = hits[0].object;
       while (o && !o.userData.part) o = o.parent;
@@ -1106,7 +1349,7 @@
     dom.addEventListener('pointercancel', () => { dragging = false; pokeIdle(); });
     dom.addEventListener('wheel', (e) => {
       e.preventDefault();
-      orbit.r = clamp(orbit.r + e.deltaY * 0.006, 6.2, 18);
+      orbit.r = clamp(orbit.r + e.deltaY * 0.006, 3.4, 18);
       pokeIdle();
     }, { passive: false });
   }
@@ -1114,17 +1357,37 @@
   function updateLabels() {
     const host = $('viewport');
     const w = host.clientWidth, h = host.clientHeight;
+    if (!w || !h) return;
+    const hostRect = host.getBoundingClientRect();
+    const blockers = [];
+    ['partCard', 'narrator', 'teachSub'].forEach((id) => {
+      const box = $(id);
+      if (box && !box.hidden) {
+        const r = box.getBoundingClientRect();
+        blockers.push({
+          l: r.left - hostRect.left - 8,
+          r: r.right - hostRect.left + 8,
+          t: r.top - hostRect.top - 6,
+          b: r.bottom - hostRect.top + 6
+        });
+      }
+    });
     const v = new THREE.Vector3();
     PART_KEYS.forEach((k) => {
       const el = labels[k];
       const anchor = partAnchors[k].clone();
       anchor.x += (EXPLODE_OFFSET[k] || 0) * (state.explode || 0) * 1.6;  // 标签跟着部件一起炸开
-      anchor.y += 0.55;
+      anchor.y += 0.22;
       v.copy(anchor).project(camera);
       const visible = v.z < 1 && Math.abs(v.x) < 1.15 && Math.abs(v.y) < 1.15;
+      const sx = (v.x * 0.5 + 0.5) * w;
+      const sy = (-v.y * 0.5 + 0.5) * h;
+      const labelY = sy - 30;
+      const occluded = blockers.some((b) => sx + 28 > b.l && sx - 28 < b.r && sy > b.t && labelY - 12 < b.b);
       el.classList.toggle('show', visible);
-      el.style.left = ((v.x * 0.5 + 0.5) * w).toFixed(1) + 'px';
-      el.style.top = ((-v.y * 0.5 + 0.5) * h).toFixed(1) + 'px';
+      el.classList.toggle('occluded', occluded);
+      el.style.left = sx.toFixed(1) + 'px';
+      el.style.top = sy.toFixed(1) + 'px';
     });
   }
 
@@ -1153,17 +1416,7 @@
       }
     });
 
-    // 尾焰（爆炸展开时平滑淡出，颜色随 EGT 连续变暖）
-    if (jet) {
-      const explodeFade = Math.max(0, 1 - (state.explode || 0) * 1.6);
-      jet.visible = nozzleAreaPercent === null && explodeFade > 0.01;
-      const s = clamp(r.F / 130, 0.25, 1.25);
-      jet.scale.set(1, s, 1);
-      jet.material.opacity = (0.08 + 0.22 * clamp(r.F / 130, 0, 1.2)) * explodeFade;
-      const egtRatio = clamp((r.egt - 520) / 360, 0, 1);
-      _tempOut.setHex(0xff7a2f);
-      jet.material.color.setHex(0x5fc8ff).lerp(_tempOut, egtRatio);
-    }
+    updateExhaust(r);
 
     // 鸟击抖动 + 风扇泛红
     faultT += dt;
@@ -1196,6 +1449,40 @@
 
     applyExplode();
     updateLabels();
+  }
+
+  function updateExhaust(result) {
+    const fade = Math.max(0, 1 - state.explode * 1.6);
+    jet.visible = nozzleAreaPercent === null && $('flowOn').checked && fade > 0.01;
+    let pressureEffect = 0;
+    if (jet.visible) {
+      // 代理模型未拟合总压，使用同工况的 0D 循环值驱动示意效果。
+      const npr = result.nozzlePressureRatio ?? solve(true, state.fanD, 'cycle').nozzlePressureRatio;
+      pressureEffect = clamp((npr - 1.85) / 2.25, 0, 1);
+    }
+    const thrustEffect = clamp(result.F / 112, 0, 1);
+    const intensity = pressureEffect * thrustEffect * fade;
+    shockCells.visible = intensity > 0.025;
+    $('shockLegend').hidden = !shockCells.visible;
+    if (!jet.visible) return;
+
+    const spacing = 0.27 + 0.20 * pressureEffect;
+    jet.scale.y = 0.35 + 0.53 * thrustEffect + spacing * pressureEffect * 1.5;
+    jet.material.opacity = (0.07 + 0.15 * thrustEffect) * fade;
+    const heat = clamp((result.egt - 520) / 360, 0, 1);
+    _tempOut.setHex(0xff7a2f);
+    jet.material.color.setHex(0x5fc8ff).lerp(_tempOut, heat);
+
+    if (!shockCells.visible) return;
+    shockCells.children.forEach((cell, index) => {
+      const brightness = Math.max(0, intensity - index * 0.11) * (1 - index * 0.19);
+      const radius = (0.19 + 0.075 * pressureEffect) * (1 - index * 0.11);
+      cell.position.x = spacing * (index + 0.52);
+      cell.scale.set(spacing, radius, radius);
+      cell.material.opacity = 0.36 * brightness;
+      cell.children[0].material.opacity = 0.72 * brightness;
+      cell.visible = brightness > 0.025;
+    });
   }
 
   function animate(t) {
@@ -1334,12 +1621,55 @@
   }
 
   const readoutTimers = new Map();
+  const readoutRafs = new Map();
+  let presetAnimId = 0;
+
+  function signed(v, d = 1) {
+    const s = Number(v).toFixed(d);
+    return (Number(s) > 0 ? '+' : '') + s;
+  }
+
+  function setDelta(id, text, tone = '') {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = tone ? 'delta ' + tone : 'delta';
+  }
+
   function updateReadout(id, value) {
     const output = $(id);
-    const previous = output.textContent;
-    if (previous === value) return;
-    output.textContent = value;
-    if (!Number.isFinite(parseFloat(previous))) return;
+    const prevText = output.textContent;
+    if (prevText === value && !readoutRafs.has(id)) return;
+    const prevNum = parseFloat(prevText);
+    const nextNum = parseFloat(value);
+    const dot = value.indexOf('.');
+    const digits = dot >= 0 ? value.length - dot - 1 : 0;
+
+    if (readoutRafs.has(id)) {
+      cancelAnimationFrame(readoutRafs.get(id));
+      readoutRafs.delete(id);
+    }
+
+    const isStatic = document.body.classList.contains('static');
+    const jump = !presetAnimId && Number.isFinite(prevNum) && Number.isFinite(nextNum)
+      && Math.abs(nextNum - prevNum) > Math.max(Math.abs(prevNum), 10) * 0.035;
+
+    if (!isStatic && jump) {
+      const t0 = performance.now();
+      const dur = 320;
+      const tick = (now) => {
+        const k = Math.min(1, (now - t0) / dur);
+        const e = 1 - Math.pow(1 - k, 3);
+        output.textContent = k < 1 ? fmt(prevNum + (nextNum - prevNum) * e, digits) : value;
+        if (k < 1) readoutRafs.set(id, requestAnimationFrame(tick));
+        else readoutRafs.delete(id);
+      };
+      readoutRafs.set(id, requestAnimationFrame(tick));
+    } else {
+      output.textContent = value;
+    }
+
+    if (!Number.isFinite(prevNum)) return;
     const card = output.parentElement;
     card.classList.add('readout-updated');
     clearTimeout(readoutTimers.get(id));
@@ -1359,15 +1689,44 @@
     updateReadout('oSfc', fmt(r.sfc, 1));
     updateReadout('oSm', fmt(r.smHpc, 1));
 
+    if (state.fault) {
+      const base = solve(false);
+      const dFp = (r.F - base.F) / Math.max(base.F, 1e-6) * 100;
+      const dSfcp = (r.sfc - base.sfc) / Math.max(base.sfc, 1e-6) * 100;
+      setDelta('dF', `Δ ${signed(r.F - base.F, 1)} (${signed(dFp, 0)}%)`, r.F < base.F ? 'bad' : 'good');
+      setDelta('dEgt', `Δ ${signed(r.egt - base.egt, 0)} °C`, r.egt > base.egt ? 'bad' : 'good');
+      setDelta('dSfc', `Δ ${signed(dSfcp, 1)}%`, r.sfc > base.sfc ? 'bad' : 'good');
+      setDelta('dSm', `风扇 ${fmt(r.smFan, 1)}% (${signed(r.smFan - base.smFan, 0)})`, 'bad');
+    } else if (state.fanD !== 1) {
+      const base = solve(false, 1, 'cycle');
+      setDelta('dF', `Δ ${signed(r.F - base.F, 1)} kN`, r.F >= base.F ? 'good' : 'bad');
+      setDelta('dEgt', `Δ ${signed(r.egt - base.egt, 0)} °C`, r.egt > base.egt + 1 ? 'bad' : '');
+      setDelta('dSfc', `Δ ${signed(r.sfc - base.sfc, 1)}`, r.sfc <= base.sfc ? 'good' : 'bad');
+      setDelta('dSm', `风扇 ${fmt(r.smFan, 1)}%`, '');
+    } else {
+      setDelta('dF', `总压比 ${fmt(r.opr, 1)}`);
+      setDelta('dEgt', '红线 950 °C');
+      setDelta('dSfc', `燃油 ${fmt(r.mf, 2)} kg/s`);
+      setDelta('dSm', `风扇 ${fmt(r.smFan, 1)}%`);
+    }
+
     const egtBox = $('oEgt').parentElement;
     egtBox.classList.toggle('alarm', r.egt > 900);
     egtBox.classList.toggle('warn', r.egt > 850 && r.egt <= 900);
     const smBox = $('oSm').parentElement;
-    smBox.classList.toggle('alarm', r.smHpc < 10);
-    smBox.classList.toggle('warn', r.smHpc < 15 && r.smHpc >= 10);
+    smBox.classList.toggle('alarm', r.smHpc < 10 || r.smFan < 10);
+    smBox.classList.toggle('warn', !smBox.classList.contains('alarm') && (r.smHpc < 15 || r.smFan < 12));
+
+    document.querySelectorAll('.chip').forEach((el) => {
+      const p = el.dataset.part;
+      el.classList.toggle('hot', (p === 'fan' && state.fault) || (p === 'hpt' && r.egt > 900));
+    });
 
     document.querySelectorAll('.presets button[data-preset]').forEach((b) => {
-      b.classList.toggle('on', b.dataset.preset === 'bird' && state.fault);
+      if (b.dataset.preset === 'bird') {
+        b.classList.toggle('on', state.fault);
+        b.textContent = state.fault ? '清除鸟击' : '注入鸟击';
+      }
     });
 
     redrawCharts();
@@ -1412,6 +1771,10 @@
   }
 
   function setState(patch, opts = {}) {
+    if (presetAnimId && ('n1' in patch || 'h' in patch || 'ma' in patch || 't4' in patch)) {
+      cancelAnimationFrame(presetAnimId);
+      presetAnimId = 0;
+    }
     if (!opts.keepNozzleReference) leaveNozzleReference();
     Object.assign(state, patch);
     $('n1').value = state.n1;
@@ -1429,28 +1792,29 @@
 
   function applyPreset(name, severity = 1) {
     const presets = {
-      idle: { n1: 27, h: 0, ma: 0, t4: 1880, fault: false },
-      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820, fault: false },
-      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920, fault: false },
-      reset: { n1: 85, h: 0, ma: 0.25, t4: 1880, fault: false }
+      idle: { n1: 27, h: 0, ma: 0, t4: 1880 },
+      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820 },
+      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920 },
+      reset: { n1: 85, h: 0, ma: 0.25, t4: 1880, fanD: 1, fault: false, faultId: null, simulationFault: null, severity: 0 }
     };
     if (name === 'bird') {
-      setState(Object.assign({}, EXTRA_DEFAULTS, {
-        n1: 85, h: 1200, ma: 0.32, t4: 1900, fault: true, faultId: 'bird_strike', severity
-      }));
-      highlight('fan');
+      // 鸟击是叠加在当前工况上的独立故障事件：不覆盖 N1/H/Ma/T4，也不强弹部件详情卡（保留 3D 风扇泛红告警）
+      setState({ fault: true, faultId: 'bird_strike', simulationFault: 'bird_strike', severity });
       return 'bird';
     }
-    setState(Object.assign({}, EXTRA_DEFAULTS, name === 'reset' ? { fanD: 1 } : {}, presets[name]));
+    if (!presets[name]) return name;
+    setState(Object.assign({}, EXTRA_DEFAULTS, presets[name]));
     return name;
   }
 
   // 工况平滑过渡：滑杆、曲线、3D 一起"动过去"，而不是"啪"一下跳。
   // 每帧只调 updateUI()，solve() 是微秒级，60fps 完全扛得住。
   function animateTo(target, ms = 1000) {
+    if (presetAnimId) { cancelAnimationFrame(presetAnimId); presetAnimId = 0; }
     leaveNozzleReference();
     const from = { n1: state.n1, h: state.h, ma: state.ma, t4: state.t4 };
     const t0 = performance.now();
+    presetAnimId = -1;
     (function step() {
       const k = Math.min(1, (performance.now() - t0) / ms);
       const e = easeInOut(k);
@@ -1464,17 +1828,20 @@
       $('ma').value = state.ma;
       $('t4').value = state.t4;
       updateUI();
-      if (k < 1) requestAnimationFrame(step);
-      else emitState();          // 过渡结束再广播一次，别让监听者收到一堆中间值
+      if (k < 1) presetAnimId = requestAnimationFrame(step);
+      else {
+        presetAnimId = 0;
+        emitState();          // 过渡结束再广播一次，别让监听者收到一堆中间值
+      }
     })();
   }
 
-  // 平滑版的 applyPreset：只用于 UI 上的一键切换，tools.js 仍可用瞬时的 applyPreset
+  // 平滑版的 applyPreset：只改飞行工况参数，保留当前故障状态（点“复位”才清除故障）
   function smoothPreset(name, ms = 1100) {
     const presets = {
-      idle: { n1: 27, h: 0, ma: 0, t4: 1880, fault: false },
-      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820, fault: false },
-      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920, fault: false },
+      idle: { n1: 27, h: 0, ma: 0, t4: 1880 },
+      cruise: { n1: 82, h: 10668, ma: 0.78, t4: 1820 },
+      takeoff: { n1: 100, h: 0, ma: 0.25, t4: 1920 },
       reset: { n1: 85, h: 0, ma: 0.25, t4: 1880, fault: false }
     };
     if (!presets[name]) return name;
@@ -1536,23 +1903,24 @@
     const n = state.n1 / 100;
 
     if (/鸟击|撞鸟|吸鸟|鸟撞/.test(text)) {
-      if (!state.fault) setState({ fault: true });
-      highlight('fan');
+      if (!state.fault) applyPreset('bird');
+      const rf = solve(true);
       return {
         html: `鸟击后风扇叶片会卷边或断裂，<b>流量与效率同时下降</b>（演示按 6% 流量、4% 压比损失折算）。` +
-          `结果是：推力从 <span class="num">${fmt(clean.F, 1)}</span> 掉到 <span class="num">${fmt(r.F, 1)} kN</span>（${pct(r.F, clean.F)}%），` +
-          `EGT 从 <span class="num">${fmt(clean.egt, 0)}</span> 升到 <span class="num">${fmt(r.egt, 0)} °C</span>，` +
-          `风扇喘振裕度掉到 <span class="num">${fmt(r.smFan, 1)}%</span>。<br>` +
+          `结果是：推力从 <span class="num">${fmt(clean.F, 1)}</span> 掉到 <span class="num">${fmt(rf.F, 1)} kN</span>（${pct(rf.F, clean.F)}%），` +
+          `EGT 从 <span class="num">${fmt(clean.egt, 0)}</span> 升到 <span class="num">${fmt(rf.egt, 0)} °C</span>，` +
+          `风扇喘振裕度掉到 <span class="num">${fmt(rf.smFan, 1)}%</span>。<br>` +
           `处置顺序：<b>收油门降 N1</b> → 监控 EGT 与振动 → 落地孔探（borescope）检查叶片。`,
-        calls: ['set_condition({fault:"bird_strike"})', 'inject_fault("fan_damage")', 'highlight_part("fan")', 'run_simulation()'],
+        calls: ['inject_fault("bird_strike")', 'run_simulation()'],
         cite: KB.ntsb + '；' + KB.nasa
       };
     }
 
     if (/复位|恢复|清除|修好/.test(text)) {
-      if (state.fault) setState({ fault: false });
+      if (state.fault) window.ENGINE_UI.clearBirdStrike();
+      const rh = solve(true);
       return {
-        html: `已复位到健康构型：推力 <span class="num">${fmt(r.F, 1)} kN</span>、EGT <span class="num">${fmt(r.egt, 0)} °C</span>、裕度 <span class="num">${fmt(r.smHpc, 1)}%</span>。`,
+        html: `已复位到健康构型：推力 <span class="num">${fmt(rh.F, 1)} kN</span>、EGT <span class="num">${fmt(rh.egt, 0)} °C</span>、裕度 <span class="num">${fmt(rh.smHpc, 1)}%</span>。`,
         calls: ['clear_fault()', 'run_simulation()']
       };
     }
@@ -1816,6 +2184,8 @@
       clipPlane.constant = 1.3 - 1.55 * state.cut;
     });
 
+    $('shellOn').addEventListener('change', (e) => updateShellVisibility(e.target.checked));
+
     // B1：气流开关
     if ($('flowOn')) {
       $('flowOn').addEventListener('change', (e) => {
@@ -1840,17 +2210,22 @@
       });
     }
 
-    // 预设
+    // 预设与故障事件
     document.querySelectorAll('.presets button').forEach((b) => {
       b.addEventListener('click', () => {
         const name = b.dataset.preset;
         if (name === 'bird') {
-          applyPreset('bird');
-          addMsg('bot', '已注入鸟击：风扇受损、流量与效率下降。看曲线和 3D 高亮，再问我“为什么推力下降”。',
-            { calls: ['inject_fault("fan_damage")', 'highlight_part("fan")'] });
+          if (state.fault) {
+            window.ENGINE_UI.clearBirdStrike();
+            addMsg('bot', '已清除鸟击故障，保持当前工况参数。', { calls: ['clear_bird_strike()'] });
+          } else {
+            applyPreset('bird');
+            addMsg('bot', '已在当前工况注入鸟击：风扇受损、流量与效率下降。看曲线对比虚线与 3D 风扇泛红，再问我“为什么推力下降”。',
+              { calls: ['inject_fault("bird_strike")'] });
+          }
         } else if (name === 'reset') {
           applyPreset('reset');
-          addMsg('bot', '已复位到健康构型。', { calls: ['clear_fault()'] });
+          addMsg('bot', '已复位到基准工况并清除故障。', { calls: ['set_condition({preset:"reset"})', 'clear_fault()'] });
         } else {
           smoothPreset(name, 1100);
         }

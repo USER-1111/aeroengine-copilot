@@ -1,18 +1,5 @@
-/* 航发智擎 · 形式性气流（B1）——发光流带版
- * 目标形态（参考实拍/示意视频）：贴着流道走的"发光气体带"——
- *   进气与风扇段冷蓝 → 燃烧室附近炽白偏黄 → 涡轮后转橙；外涵一层淡蓝。
- *   再叠一层沿流线运动的发光粒子，表达"在流动、且流速随 N1 变"。
- *
- * 三层结构：
- *   1) 核心流：10 条发光管道（TubeGeometry），沿程颜色按温度斜坡渐变；
- *   2) 外涵流：14 条细一点的管道，保持冷蓝，不参与升温；
- *   3) 光点：约 140 个带径向渐变贴图的 Points，沿同一条路径前进。
- *
- * 契约不变（11_小任务派发 B1）：
- *   window.AERO_FLOW = { init(scene, host, api), update(dt, state, result), setEnabled(on), dispose() }
- *   api: { clipPlane }
- *
- * 依赖：只用 three.js 自带几何与 canvas 生成贴图，不引任何外部资源/库（断网可用）。
+/* 航发智擎 · 示意气流：温度着色的核心流、冷蓝外涵和随工况变化的速度拖尾。
+ * AERO_FLOW 供主界面逐帧更新，沿用剖切与爆炸视图联动。
  */
 (function () {
   'use strict';
@@ -20,19 +7,17 @@
   var CORE_PATHS = 16;        // 核心流：细而多，叠起来才像"气流束"
   var BYPASS_PATHS = 24;      // 外涵：更细更密
   var SAMPLES = 48;           // 每条路径的采样点数（贴图与粒子都用它）
-  var DOTS = 210;             // 发光粒子数
+  var TRAILS = 210;          // 速度拖尾数量
 
   var X0 = -2.78;             // 进气口（略缩进机匣内，避免流线戳到唇口外）
   var X1 = 3.12;              // 尾喷口
 
   var group = null;
   var tubes = [];
-  var tex = null;
-  var dotGeo = null, dotMat = null, dots = null;
-  var dotPos = null;
-  var paths = [];             // 每条路径的采样点 + 是否核心 + 角速度
-  var dotInfo = [];           // 每个粒子的 {path, u, speed}
-  var phase = 0;
+  var trailGeo = null, trailMat = null;
+  var paths = [];
+  var trailInfo = [];
+  var trailColor = new THREE.Color();
   var enabled = true;
   var started = false;
 
@@ -130,24 +115,6 @@
     }
   }
 
-  // 生成一张径向渐变贴图：给光点用，做出"发光"而不是"实心点"
-  function makeGlowTexture() {
-    var size = 64;
-    var cv = document.createElement('canvas');
-    cv.width = cv.height = size;
-    var ctx = cv.getContext('2d');
-    var g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    g.addColorStop(0, 'rgba(255,255,255,1)');
-    g.addColorStop(0.30, 'rgba(255,255,255,0.62)');
-    g.addColorStop(0.65, 'rgba(255,255,255,0.16)');
-    g.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, size, size);
-    var t = new THREE.CanvasTexture(cv);
-    t.needsUpdate = true;
-    return t;
-  }
-
   function buildPath(isCore, r0, ang0, swirl) {
     var pts = [];
     for (var k = 0; k < SAMPLES; k += 1) {
@@ -232,50 +199,41 @@
 
     }
 
-    // 光点
-    tex = makeGlowTexture();
-    dotPos = new Float32Array(DOTS * 3);
-    var dotCol = new Float32Array(DOTS * 3);
-    dotInfo = [];
-    var cTmp = new THREE.Color();
-
-    for (var d = 0; d < DOTS; d += 1) {
-      var pi = Math.floor(rnd() * paths.length);
-      var pth = paths[pi];
-      dotInfo.push({ path: pth, u: rnd(), speed: 0.8 + rnd() * 0.5 });
-      if (pth.core) rampColor(0.55 + rnd() * 0.3, cTmp);
-      else cTmp.copy(BYPASS_C);
-      dotCol[d * 3] = cTmp.r;
-      dotCol[d * 3 + 1] = cTmp.g;
-      dotCol[d * 3 + 2] = cTmp.b;
+    trailInfo = [];
+    for (var d = 0; d < TRAILS; d += 1) {
+      var path = paths[Math.floor(rnd() * paths.length)];
+      trailInfo.push({ path: path, u: rnd(), speed: 0.8 + rnd() * 0.5 });
     }
 
-    dotGeo = new THREE.BufferGeometry();
-    dotGeo.setAttribute('position', new THREE.BufferAttribute(dotPos, 3));
-    dotGeo.setAttribute('color', new THREE.BufferAttribute(dotCol, 3));
-
-    dotMat = new THREE.PointsMaterial({
-      map: tex,
-      size: 0.13,
-      sizeAttenuation: true,
+    trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAILS * 6), 3).setUsage(THREE.DynamicDrawUsage));
+    trailGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TRAILS * 6), 3).setUsage(THREE.DynamicDrawUsage));
+    trailMat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.9,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       clippingPlanes: group.userData.clipPlanes
     });
 
-    dots = new THREE.Points(dotGeo, dotMat);
-    dots.frustumCulled = false;
-    group.add(dots);
+    var trails = new THREE.LineSegments(trailGeo, trailMat);
+    trails.frustumCulled = false;
+    group.add(trails);
 
     started = true;
     group.visible = enabled;
     return true;
   }
 
-  // 每帧：光点沿路径前进（非线性加速 ∝ N1^1.6 + 燃烧室后加速）；爆炸展开时平滑淡出
+  function writeTrailPoint(positions, index, points, u) {
+    var f = u * (points.length - 1);
+    var i = Math.floor(f);
+    var a = points[i], b = points[Math.min(i + 1, points.length - 1)];
+    var k = f - i;
+    positions.setXYZ(index, a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k);
+  }
+
+  // 核心流过燃烧室后加速，爆炸展开时平滑淡出。
   function update(dt, state, result) {
     if (!started || !group) return;
     var explode = (state && typeof state.explode === 'number') ? clamp01(state.explode) : 0;
@@ -289,55 +247,42 @@
     var base = 0.25 + 4.5 * Math.pow(nNorm, 1.6);
     var step = Math.min(dt, 0.05);
 
-    phase = (phase + base * 0.05 * step) % 1;
-
     // 截面温度/压强变了才重算管道颜色（内部按 key 去重）
     if (result && result.stations) applyStationColors(state, result);
 
-    // 光点位置：在采样点之间线性插值，避免每帧调曲线求值
-    var st = (result && result.stations) ? result.stations : null;
-    var t2C = (state && typeof state.h === 'number') ? (15.0 - 0.0065 * state.h) : 15.0;
-    var dCol = dotGeo ? dotGeo.attributes.color : null;
-    var dTmp = dCol ? new THREE.Color() : null;
-    var dGain = pressureGain(result);
+    var st = result && result.stations;
+    var t2C = state && typeof state.h === 'number' ? 15.0 - 0.0065 * state.h : 15.0;
+    var positions = trailGeo.attributes.position;
+    var colors = trailGeo.attributes.color;
+    var gain = pressureGain(result);
+    for (var i = 0; i < TRAILS; i += 1) {
+      var info = trailInfo[i];
+      var core = info.path.core;
+      var accel = core && info.u > 0.50 ? 1.65 : 1.0;
+      var speed = base * info.speed * accel * 0.16;
+      info.u = (info.u + speed * step) % 1;
+      var tail = Math.max(0, info.u - (0.012 + speed * 0.085));
+      writeTrailPoint(positions, i * 2, info.path.pts, tail);
+      writeTrailPoint(positions, i * 2 + 1, info.path.pts, info.u);
 
-    for (var i = 0; i < DOTS; i += 1) {
-      var info = dotInfo[i];
-      // 核心流经过燃烧室后膨胀加速（1.65x）
-      var accel = (info.path.core && info.u > 0.50) ? 1.65 : 1.0;
-      info.u += base * info.speed * accel * 0.16 * step;
-      if (info.u > 1) info.u -= 1;
-
-      var pts = info.path.pts;
-      var f = info.u * (pts.length - 1);
-      var i0 = Math.floor(f);
-      var i1 = Math.min(i0 + 1, pts.length - 1);
-      var k = f - i0;
-      var a = pts[i0], b = pts[i1];
-
-      dotPos[i * 3] = a.x + (b.x - a.x) * k;
-      dotPos[i * 3 + 1] = a.y + (b.y - a.y) * k;
-      dotPos[i * 3 + 2] = a.z + (b.z - a.z) * k;
-
-      // 光点颜色跟着它所在位置的绝对摄氏度温度走，外涵保持冷蓝
-      if (dCol && dTmp) {
-        if (st && info.path.core && typeof st.t4C === 'number') {
-          stationColor(info.u, st, t2C, dTmp).multiplyScalar(dGain);
-        } else {
-          dTmp.copy(BYPASS_C);
-        }
-        dCol.setXYZ(i, dTmp.r, dTmp.g, dTmp.b);
+      if (core && st && Number.isFinite(st.t3C) && Number.isFinite(st.t4C) && Number.isFinite(st.t5C)) {
+        stationColor(info.u, st, t2C, trailColor).multiplyScalar(gain);
+      } else {
+        trailColor.copy(BYPASS_C);
       }
+      var brightness = core ? 1 : 0.57;
+      colors.setXYZ(i * 2 + 1, trailColor.r * brightness, trailColor.g * brightness, trailColor.b * brightness);
+      colors.setXYZ(i * 2, trailColor.r * brightness * 0.14, trailColor.g * brightness * 0.14, trailColor.b * brightness * 0.14);
     }
-    dotGeo.attributes.position.needsUpdate = true;
-    if (dCol) dCol.needsUpdate = true;
+    positions.needsUpdate = true;
+    colors.needsUpdate = true;
 
     // 整体亮度：EGT 高时核心流更亮，爆炸时随 explodeFade 平滑淡出
     var hot = 0;
     if (result && typeof result.egt === 'number') {
       hot = Math.max(0, Math.min(1, (result.egt - 500) / 450));
     }
-    dotMat.opacity = (0.74 + 0.24 * hot) * explodeFade;
+    trailMat.opacity = (0.74 + 0.24 * hot) * explodeFade;
 
     for (var t = 0; t < tubes.length; t += 1) {
       var mesh = tubes[t];
@@ -358,11 +303,11 @@
   function dispose() {
     if (group && group.parent) group.parent.remove(group);
     tubes.forEach(function (m) { m.geometry.dispose(); m.material.dispose(); });
-    if (dotGeo) dotGeo.dispose();
-    if (dotMat) dotMat.dispose();
-    if (tex) tex.dispose();
-    group = dots = dotGeo = dotMat = tex = dotPos = null;
-    tubes = []; paths = []; dotInfo = [];
+    if (trailGeo) trailGeo.dispose();
+    if (trailMat) trailMat.dispose();
+    group = trailGeo = trailMat = null;
+    tubes = []; paths = []; trailInfo = [];
+    stationKey = '';
     started = false;
   }
 
