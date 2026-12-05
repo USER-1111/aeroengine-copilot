@@ -39,6 +39,7 @@
   var lastDebug = {};
   var duck = 0;          // 0 = 正常，1 = 完全压低
   var hidden = false;
+  var modelMuted = false;
 
   var master = null, comp = null, airLP = null, wobble = null;
   var fanSrc = null, fanBP = null, fanGain = null;
@@ -190,7 +191,7 @@
 
   function applyMaster(tc) {
     if (!master) return;
-    var level = on && !hidden ? VOL * (1 - DUCK_LEVEL * duck) : 0;
+    var level = on && !hidden && !modelMuted ? VOL * (1 - DUCK_LEVEL * duck) : 0;
     smooth(master.gain, level, tc || 0.25);
   }
 
@@ -325,6 +326,7 @@
   window.AERO_SOUND = {
     init: init,
     setEnabled: setEnabled,
+    setModelMuted: function (muted) { modelMuted = muted; applyMaster(0.2); },
     isEnabled: isEnabled,
     toggle: toggle,
     update: update,
