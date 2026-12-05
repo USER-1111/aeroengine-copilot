@@ -382,6 +382,15 @@
   const caseMeshes = {};      // 机匣/外壳：跟着部件走、能接住点击，但不参与转子自转
   const shellMeshes = [];
   let labels = {};
+  let labelLayer;
+  let activeCruise = null;
+  let cruiseSelection = null;
+  let cruiseControls;
+  let cruiseReadings;
+  let modelRevision = 0;
+  const cruiseGeometries = new Map();
+  const modelMessages = new Map();
+  const PROPELLER_VIEW = { theta: 2.06, phi: 1.21, r: 8.8, target: { x: -0.25, y: 0.02, z: 0 } };
   let jet;
   let shockCells;
   let nacelleMesh = null;     // 短舱：不在 5 个部件组里，爆炸/剖切时要单独处理
@@ -541,7 +550,7 @@
   function resetView(ms = 700) {
     clearHighlight();
     state.selected = null;
-    flyTo(CAM_PRESETS.overview, ms);
+    flyTo(activeCruise ? PROPELLER_VIEW : CAM_PRESETS.overview, ms);
     return { ok: true };
   }
 
@@ -636,17 +645,10 @@
     if (window.AERO_FLOW) window.AERO_FLOW.init(scene, host, { clipPlane });
 
     // 标签层
-    const layer = document.createElement('div');
-    layer.className = 'label-layer';
-    $('stage').appendChild(layer);
-    PART_KEYS.forEach((k) => {
-      const el = document.createElement('div');
-      el.className = 'engine-label';
-      el.textContent = PART_META[k].name;
-      el.addEventListener('click', () => highlight(k, true));
-      layer.appendChild(el);
-      labels[k] = el;
-    });
+    labelLayer = document.createElement('div');
+    labelLayer.className = 'label-layer';
+    $('stage').appendChild(labelLayer);
+    renderPartNavigation(PART_META);
 
     bindOrbit(renderer.domElement);
     bindPick(renderer.domElement);
@@ -659,6 +661,28 @@
     loading.classList.add('gone');
     setTimeout(() => loading.remove(), 700);
     requestAnimationFrame(animate);
+  }
+
+  function renderPartNavigation(metadata) {
+    const chips = $('partChips');
+    chips.replaceChildren();
+    labelLayer.replaceChildren();
+    labels = {};
+    Object.entries(metadata).forEach(([key, meta]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip';
+      button.dataset.part = key;
+      button.textContent = meta.name;
+      button.addEventListener('click', () => highlight(key, true));
+      chips.appendChild(button);
+      const el = document.createElement('div');
+      el.className = 'engine-label';
+      el.textContent = meta.name;
+      el.addEventListener('click', () => highlight(key, true));
+      labelLayer.appendChild(el);
+      labels[key] = el;
+    });
   }
 
   function resize3D() {
@@ -747,7 +771,7 @@
         fmt(readDuctResult(length).pressureLossPa, 1) + ' Pa\n教学设定：ρ 1.2 kg/m³，流速 30 m/s，水力直径 0.20 m，摩擦因子 0.02。';
     if (!ductExperiment) return;
     const { group, tube, reference, outlet } = ductExperiment;
-    group.visible = $('geometryLab').open && nozzleAreaPercent === null;
+    group.visible = !activeCruise && $('geometryLab').open && nozzleAreaPercent === null;
     tube.scale.y = length;
     tube.position.x = length / 2;
     tube.material.opacity = ductSelected ? 0.56 : 0.26;
@@ -798,6 +822,7 @@
 
   function updateShellVisibility(visible) {
     shellMeshes.forEach((mesh) => { mesh.visible = visible; });
+    activeCruise?.geometry.shells.forEach((mesh) => { mesh.visible = visible; });
   }
 
   function forEachPartMesh(key, fn) {
@@ -1175,6 +1200,13 @@
   }
 
   function highlight(key, requestNarration = false) {
+    if (activeCruise) {
+      if (!Object.hasOwn(activeCruise.geometry.parts, key)) return;
+      cruiseSelection = key;
+      updateCruiseSelection();
+      renderCruisePartCard(requestNarration);
+      return;
+    }
     if (key !== 'nozzle' && leaveNozzleReference()) updateUI();
     if (ductSelected) {
       ductSelected = false;
@@ -1200,6 +1232,13 @@
   }
 
   function clearHighlight() {
+    if (activeCruise) {
+      cruiseSelection = null;
+      visiblePartNarrationKey = null;
+      updateCruiseSelection();
+      $('partCard').hidden = true;
+      return;
+    }
     state.selected = null;
     visiblePartNarrationKey = null;
     Object.keys(parts).forEach((k) => {
@@ -1213,6 +1252,47 @@
     $('partCard').hidden = true;
     document.querySelectorAll('.chip').forEach((el) => el.classList.remove('on'));
     PART_KEYS.forEach((k) => { if (labels[k]) labels[k].classList.remove('active'); });
+  }
+
+  function updateCruiseSelection() {
+    for (const [key, part] of Object.entries(activeCruise.geometry.parts)) {
+      const selected = key === cruiseSelection;
+      part.group.traverse((mesh) => {
+        if (!mesh.isMesh || !mesh.material.emissive) return;
+        const surface = mesh.material;
+        surface.emissive.setHex(selected ? 0x46c8ff : surface.userData.baseEmissive);
+        surface.emissiveIntensity = selected ? 0.48 : surface.userData.baseIntensity;
+      });
+      labels[key].classList.toggle('active', selected);
+    }
+    $('partChips').querySelectorAll('.chip').forEach(chip => chip.classList.toggle('on', chip.dataset.part === cruiseSelection));
+  }
+
+  function renderCruisePartCard(requestNarration = false) {
+    const part = activeCruise.geometry.parts[cruiseSelection];
+    $('pcName').textContent = part.name;
+    $('pcFanCondition').hidden = true;
+    const { inputs, result } = cruiseReadings;
+    const key = JSON.stringify([activeCruise.profile.id, cruiseSelection, inputs]);
+    const cached = partNarrationCache.get(key);
+    visiblePartNarrationKey = key;
+    showPartNarration(cached || part.desc, cached ? 'AI 巡航讲解 · 已缓存' : '本地部件说明', Boolean(cached));
+    const rows = cruiseSelection === 'propeller'
+      ? [['桨径', fmt(result.diameterM, 2) + ' m'], ['可用桨推力', fmt(result.availableThrustKn, 3) + ' kN']]
+      : [['可用轴功率', activeCruise.profile.maxShaftKw + ' kW'], ['所需轴功率', fmt(result.requiredShaftKw, 1) + ' kW']];
+    $('pcMetrics').innerHTML = rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('');
+    $('partCard').hidden = false;
+    const llm = window.AERO_LLM;
+    if (!cached && requestNarration && llm?.isOnline() && !partNarrationRequests.has(key)) {
+      partNarrationRequests.add(key);
+      showPartNarration(part.desc, '正在生成当前部件讲解…');
+      llm.requestCruiseNarration(cruiseFacts(), part.name).then(text => {
+        rememberPartNarration(key, text);
+        if (visiblePartNarrationKey === key) showPartNarration(text, 'AI 巡航讲解', true);
+      }).catch(() => {
+        if (visiblePartNarrationKey === key) showPartNarration(part.desc, '本地讲解 · 在线讲解暂不可用');
+      }).finally(() => partNarrationRequests.delete(key));
+    }
   }
 
   function showPartNarration(text, status, generated = false) {
@@ -1321,9 +1401,11 @@
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       ray.setFromCamera(ndc, camera);
-      const hits = ray.intersectObjects(partMeshes.filter(mesh => mesh.visible), false);
-      if (!hits.length) { clearHighlight(); return; }
-      let o = hits[0].object;
+      const pickable = activeCruise ? activeCruise.geometry.meshes : partMeshes;
+      const hits = ray.intersectObjects(pickable.filter(mesh => mesh.visible), false);
+      const hit = hits[0];
+      if (!hit) { clearHighlight(); return; }
+      let o = hit.object;
       while (o && !o.userData.part) o = o.parent;
       if (o && o.userData.part) highlight(o.userData.part, true);
     });
@@ -1373,10 +1455,11 @@
       }
     });
     const v = new THREE.Vector3();
-    PART_KEYS.forEach((k) => {
+    Object.keys(labels).forEach((k) => {
       const el = labels[k];
-      const anchor = partAnchors[k].clone();
-      anchor.x += (EXPLODE_OFFSET[k] || 0) * (state.explode || 0) * 1.6;  // 标签跟着部件一起炸开
+      const cruisePart = activeCruise?.geometry.parts[k];
+      const anchor = (cruisePart ? cruisePart.anchor : partAnchors[k]).clone();
+      anchor.x += (cruisePart ? cruisePart.offset : EXPLODE_OFFSET[k]) * state.explode * 1.6;
       anchor.y += 0.22;
       v.copy(anchor).project(camera);
       const visible = v.z < 1 && Math.abs(v.x) < 1.15 && Math.abs(v.y) < 1.15;
@@ -1393,6 +1476,16 @@
 
   function update3D(dt) {
     if (!renderer) return;
+    if (activeCruise) {
+      const { geometry, profile } = activeCruise;
+      const load = clamp(cruiseReadings.result.requiredShaftKw / profile.maxShaftKw, 0, 1);
+      geometry.rotors.forEach((rotor, i) => {
+        if (!document.body.classList.contains('static')) rotor.rotation.x += load * (i === 0 ? 3.1 : 5.2) * dt;
+      });
+      Object.values(geometry.parts).forEach(part => { part.group.position.x = part.offset * state.explode * 1.6; });
+      updateLabels();
+      return;
+    }
 
     // 风扇/压气机转动
     const spin = (state.n1 / 100) * 2.2;
@@ -1636,7 +1729,7 @@
     el.className = tone ? 'delta ' + tone : 'delta';
   }
 
-  function updateReadout(id, value) {
+  function updateReadout(id, value, immediate = false) {
     const output = $(id);
     const prevText = output.textContent;
     if (prevText === value && !readoutRafs.has(id)) return;
@@ -1654,7 +1747,7 @@
     const jump = !presetAnimId && Number.isFinite(prevNum) && Number.isFinite(nextNum)
       && Math.abs(nextNum - prevNum) > Math.max(Math.abs(prevNum), 10) * 0.035;
 
-    if (!isStatic && jump) {
+    if (!immediate && !isStatic && jump) {
       const t0 = performance.now();
       const dur = 320;
       const tick = (now) => {
@@ -1677,7 +1770,7 @@
   }
 
   function updateUI() {
-    if (nozzleAreaPercent !== null) return;
+    if (activeCruise || nozzleAreaPercent !== null) return;
     const r = solve(true);
     $('vN1').textContent = fmt(state.n1, 0) + '%';
     $('vH').textContent = fmt(state.h, 0) + ' m';
@@ -1734,6 +1827,101 @@
     if (state.selected) renderPartCard(state.selected, r);
   }
 
+  function updateCruiseReadouts(inputs, result) {
+    cruiseReadings = { inputs, result };
+    const { rotors, propReference } = activeCruise.geometry;
+    rotors[0].scale.set(1, inputs.diameterPct / 100, inputs.diameterPct / 100);
+    propReference.visible = inputs.diameterPct !== 100;
+    updateReadout('oF', fmt(result.availableThrustKn, 3), true);
+    setDelta('dF', '目标 ' + fmt(inputs.demandKn, 2) + ' kN');
+    if (cruiseSelection) renderCruisePartCard();
+    window.AERO_LLM?.refreshCruiseStatus?.();
+  }
+
+  function cruiseFacts() {
+    if (!activeCruise) return null;
+    const { profile, geometry } = activeCruise;
+    return {
+      model: profile.name, mission: profile.mission, ...cruiseReadings,
+      maxShaftKw: profile.maxShaftKw,
+      parts: Object.values(geometry.parts).map(({ name, desc }) => ({ name, desc }))
+    };
+  }
+
+  function cruiseExperiment(percent, apply) {
+    const { evaluate, diameterBounds: [min, max] } = window.AERO_CRUISE_MODELS;
+    if (!activeCruise || !Number.isInteger(percent) || percent < min || percent > max) {
+      return { ok: false, error: '请选择螺旋桨模型，桨径须为 90–110 之间的整数百分比。' };
+    }
+    const before = cruiseReadings.result;
+    const inputs = { ...cruiseReadings.inputs, diameterPct: percent };
+    const after = evaluate(activeCruise.profile, inputs);
+    if (apply) cruiseControls.setDiameter(percent);
+    return { ok: true, applied: apply, inputs, before, after };
+  }
+
+  function selectEngineModel(id) {
+    const profiles = window.AERO_CRUISE_MODELS.profiles;
+    if (id !== 'turbofan' && !Object.hasOwn(profiles, id)) return { ok: false, error: '未知发动机模型' };
+    if (id === (activeCruise?.profile.id || 'turbofan')) return { ok: true, id };
+    if (!scene || !cruiseControls) return { ok: false, error: '3D 窗口尚未就绪' };
+
+    const profile = profiles[id];
+    if (profile && !cruiseGeometries.has(id)) {
+      const uncutMaterial = (color, options) => makeMat(color, { ...options, clippingPlanes: [] });
+      const geometry = window.buildCruiseGeometry(id, { makeMat: uncutMaterial, lathe, cylinder });
+      scene.add(geometry.root);
+      cruiseGeometries.set(id, geometry);
+    }
+    if (!activeCruise) {
+      if (window.TEACH_UI?.current()) window.TEACH_UI.exit();
+      leaveNozzleReference();
+      if (presetAnimId) { cancelAnimationFrame(presetAnimId); presetAnimId = 0; }
+    }
+    window.AERO_NARRATOR?.close();
+    window.AERO_VOICE?.cancel();
+    clearHighlight();
+    const messages = $('messages');
+    const completedMessages = [...messages.children].filter(message => !message.querySelector('.typing'));
+    modelMessages.set(activeCruise?.profile.id || 'turbofan', completedMessages);
+    modelRevision += 1;
+    activeCruise = profile ? { profile, geometry: cruiseGeometries.get(id) } : null;
+    engineRoot.visible = !profile;
+    for (const [key, geometry] of cruiseGeometries) geometry.root.visible = key === id;
+    document.body.classList.toggle('propeller-active', Boolean(profile));
+    for (const name of ['teachingSliders', 'teachingCharts', 'modelSeg', 'tempLegend', 'enginePresets', 'geometryLab', 'engineBenchmark']) {
+      $(name).hidden = Boolean(profile);
+    }
+    document.querySelectorAll('[data-teaching-readout]').forEach(card => { card.hidden = Boolean(profile); });
+    document.querySelectorAll('[data-cruise-readout]').forEach(card => { card.hidden = !profile; });
+    $('cruiseControls').hidden = !profile;
+    $('controlsTitle').textContent = profile ? '工况台 · ' + profile.name : '工况台';
+    $('stageTitle').textContent = profile ? profile.name + ' · 结构示意' : '双轴分开排气涡扇 · 剖视';
+    $('stageSubtitle').textContent = profile ? profile.mission : '5 个部件可点击 · 拖动剖切面看内部';
+    $('modelFooter').textContent = profile ? '稳态巡航功率估算 · 断网可用' : '代理模型：离线拟合 · 误差已标注 · 断网可用';
+    $('thrustLabel').textContent = profile ? '可用桨推力' : '推力';
+    $('cruiseQuick').hidden = !profile;
+    $('assistantSubtitle').textContent = profile ? '巡航讲解与桨径实验 · 数字来自当前模型' : '知识库 + 工具调用 · 数字只从仿真取';
+    $('ask').placeholder = profile ? '问巡航工况，或试试「把桨径调到 105%」' : '问一句，发动机就动给你看…';
+    messages.replaceChildren(...(modelMessages.get(id) || []));
+    window.AERO_FLOW?.setEnabled(!profile && $('flowOn').checked);
+    window.AERO_SOUND?.setModelMuted?.(Boolean(profile));
+    updateDuctExperiment();
+    updateShellVisibility($('shellOn').checked);
+
+    renderPartNavigation(activeCruise?.geometry.parts || PART_META);
+    if (profile) {
+      cruiseControls.select(profile);
+      if (!messages.children.length) addMsg('bot', '可以问当前巡航工况，也可以比较桨径变化对轴功率的影响。');
+    } else {
+      updateReadout('oF', fmt(solve(true).F, 1), true);
+      updateUI();
+      emitState();
+    }
+    flyTo(profile ? PROPELLER_VIEW : CAM_PRESETS.overview, 480);
+    return { ok: true, id };
+  }
+
   // ============================================================
   // 5.5 状态广播（契约 C-2）：B 发，C / D 听
   //     频道名 aero:state；只在状态变化后发，120ms 防抖。
@@ -1746,6 +1934,7 @@
     if (stateEventTimer) clearTimeout(stateEventTimer);
     stateEventTimer = setTimeout(() => {
       stateEventTimer = null;
+      if (activeCruise) return;
       try {
         const r = solve(true);
         const detail = {
@@ -2029,6 +2218,10 @@
   function ask(text) {
     if (!text) return;
     const L = window.AERO_LLM;
+    if (activeCruise) {
+      if (!L?.handle(text)) askLocal(text);
+      return;
+    }
     if (L?.mentionsBirdStrikeClear(text)) {
       const shouldClear = L.isBirdStrikeClearRequest(text);
       if (shouldClear && L.handle(text)) return;
@@ -2077,10 +2270,22 @@
   function askLocal(text) {
     if (!text) return;
     addMsg('user', text.replace(/[<>&]/g, s => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[s])));
+    if (activeCruise) {
+      const percent = text.match(/(\d{2,3})\s*[%％]/)?.[1];
+      const preview = percent && /对比|比较|如果/.test(text) ? cruiseExperiment(Number(percent), false) : null;
+      const result = preview?.ok ? preview.after : cruiseReadings.result;
+      const scope = preview?.ok ? '桨径 ' + percent + '% 的对照结果' : '当前巡航工况';
+      addMsg('bot', scope + '：可用桨推力 ' + fmt(result.availableThrustKn, 3) + ' kN，所需轴功率 ' +
+        fmt(result.requiredShaftKw, 2) + ' kW，功率余量 ' + fmt(result.reserveKw, 2) +
+        ' kW。可在工况台拖动桨径滑杆，或启用在线模型解读结果。');
+      return;
+    }
     const t = typing();
     const delay = 260 + Math.random() * 240;
+    const revision = modelRevision;
     setTimeout(() => {
       t.remove();
+      if (revision !== modelRevision) return;
       if (window.AERO_ROUTER && window.AERO_TOOLS) {
         const r = window.AERO_ROUTER.ask(text);
         addMsg('bot', String(r.text).replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c])), {
@@ -2152,18 +2357,8 @@
       }
     }
 
-    // 部件 chips
-    const chips = $('partChips');
-    PART_KEYS.forEach((k) => {
-      const b = document.createElement('button');
-      b.className = 'chip';
-      b.dataset.part = k;
-      b.textContent = PART_META[k].name;
-      b.addEventListener('click', () => highlight(k, true));
-      chips.appendChild(b);
-    });
-
     $('partClose').addEventListener('click', clearHighlight);
+    cruiseControls = window.bindCruiseControls(updateCruiseReadouts);
 
     // 滑杆
     const sliders = [
@@ -2255,7 +2450,7 @@
       ask(text);
     });
 
-    document.querySelectorAll('#quick button').forEach((b) => {
+    document.querySelectorAll('#quick button, #cruiseQuick button').forEach((b) => {
       b.addEventListener('click', () => ask(b.textContent));
     });
 
@@ -2323,6 +2518,11 @@
   //    铁律：任何函数都不许抛异常，一律返回 { ok: true / false, ... }
   // ============================================================
   window.ENGINE_UI = {
+    selectModel: selectEngineModel,
+    getModelId() { return activeCruise?.profile.id || 'turbofan'; },
+    getModelRevision() { return modelRevision; },
+    getCruiseFacts: cruiseFacts,
+    cruiseExperiment,
     getGeometryState() {
       return { fanDiameterRatio: state.fanD, duct: readDuctResult(), nozzle: readNozzleSetting() };
     },

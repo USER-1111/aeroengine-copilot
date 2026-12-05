@@ -650,6 +650,8 @@
   async function onNarrateRequest() {
     var nar = window.AERO_NARRATOR;
     if (!nar || typeof nar.render !== 'function' || narratorBusy) return;
+    var cruise = window.ENGINE_UI?.getCruiseFacts?.();
+    if (cruise) return narrateCruiseStatus(nar, cruise);
     var nozzle = currentNozzleReference();
     if (nozzle) {
       if (typeof nar.open === 'function') nar.open();
@@ -667,6 +669,7 @@
     if (typeof nar.busy === 'function') nar.busy(true);
 
     var requestedState = narrationStateKey(fact);
+    var modelRevision = window.ENGINE_UI?.getModelRevision?.();
     var stateBlock = buildStateBlock();
     var msgs = [
       { role: 'system', content: SYSTEM_PROMPT },
@@ -681,6 +684,7 @@
 
     try {
       var data = await chat(msgs, TIMEOUT_MS, true);
+      if (modelRevision !== window.ENGINE_UI?.getModelRevision?.()) return;
       var current = buildNarrationFact();
       var text = readNarrationText(data, fact.condition.fault);
       if (text && current.ok && narrationStateKey(current) === requestedState) {
@@ -690,6 +694,7 @@
       }
       nar.render(formatOfflineNarration(current), { src: 'offline', calls: ['narrate_state'] });
     } catch (error) {
+      if (modelRevision !== window.ENGINE_UI?.getModelRevision?.()) return;
       nar.render(formatOfflineNarration(buildNarrationFact()) +
         '<p class="muted">在线讲解暂不可用（' + esc(describeError(error)) + '）。</p>',
         { src: 'offline', calls: ['narrate_state'] });
@@ -783,7 +788,7 @@
     return b + '/chat/completions';
   }
 
-  function chat(messages, timeoutMs, noTools) {
+  function chat(messages, timeoutMs, noTools, toolSchema = TOOL_SCHEMA) {
     var ctrl = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, timeoutMs || TIMEOUT_MS);
     var payload = {
@@ -793,7 +798,7 @@
       max_tokens: 800
     };
     if (!noTools) {
-      payload.tools = TOOL_SCHEMA;
+      payload.tools = toolSchema;
       payload.tool_choice = 'auto';
     }
 
@@ -863,6 +868,58 @@
     return text;
   }
 
+  const CRUISE_PROMPT = '你是民用推进教学演示的讲解员。仅根据给出的当前螺旋桨模型、工况、部件资料和本地工具结果回答。' +
+    '讲清基准桨效率、桨盘面积、诱导速度和轴功率余量的因果关系，避免把教学假设写成实机数据。读数会单独显示，正文只解释趋势与原理，不复述数值。';
+  const CRUISE_TOOLS = [
+    fn('compare_propeller_diameter', '对照指定的桨径百分比。只计算结果，适合“如果/比较/对比”的问题。', { percent: num('相对基准桨径的整数百分比', 90, 110) }, ['percent']),
+    fn('set_propeller_diameter', '只在用户明确要求把桨径调到指定绝对百分比时执行。', { percent: num('相对基准桨径的整数百分比', 90, 110) }, ['percent'])
+  ];
+
+  function cruiseSummary(facts) {
+    const { inputs, result } = facts;
+    return `${facts.model} · 桨径 ${inputs.diameterPct}% · 可用桨推力 ${result.availableThrustKn.toFixed(3)} kN · ` +
+      `所需轴功率 ${result.requiredShaftKw.toFixed(2)} kW · 功率余量 ${result.reserveKw.toFixed(2)} kW`;
+  }
+
+  async function requestCruiseNarration(facts, part) {
+    const data = await chat([
+      { role: 'system', content: CRUISE_PROMPT + ' 用两句简短中文讲解。' },
+      { role: 'user', content: JSON.stringify({ task: part ? '讲解部件 ' + part : '讲解当前巡航余量', facts }) }
+    ], TIMEOUT_MS, true);
+    const text = readNarrationText(data);
+    if (!text) throw new Error('模型未返回可用的巡航讲解');
+    return text;
+  }
+
+  async function narrateCruiseStatus(nar, facts) {
+    const ui = window.ENGINE_UI;
+    const revision = ui.getModelRevision();
+    const summary = renderRich(cruiseSummary(facts));
+    nar.render(summary, { src: 'offline' });
+    if (!isOnline()) return;
+    narratorBusy = true;
+    nar.busy(true);
+    try {
+      const text = await requestCruiseNarration(facts);
+      if (ui.getModelRevision() === revision && ui.getCruiseFacts()?.inputs === facts.inputs && nar.isOpen()) {
+        nar.render(summary + '<p>' + renderRich(text) + '</p>', { src: 'llm', model: CFG.model });
+      }
+    } catch {
+      if (ui.getModelRevision() === revision && nar.isOpen()) {
+        nar.render(renderRich(cruiseSummary(ui.getCruiseFacts())) + '<p class="muted">在线讲解暂不可用。</p>', { src: 'offline' });
+      }
+    } finally {
+      narratorBusy = false;
+      nar.busy(false);
+    }
+  }
+
+  function refreshCruiseStatus() {
+    const nar = window.AERO_NARRATOR;
+    const facts = window.ENGINE_UI?.getCruiseFacts?.();
+    if (facts && nar?.isOpen()) nar.render(renderRich(cruiseSummary(facts)), { src: 'offline', silent: true });
+  }
+
   // 错误 → 人话
   function describeError(e) {
     if (!e) return '未知错误';
@@ -878,10 +935,71 @@
 
   // ============================ 主循环 ============================
   function handle(text) {
-    if (!CFG.enabled || !isValidKey(CFG.key)) return false;   // 没开在线 → 交回离线引擎
+    if (!CFG.enabled || !isValidKey(CFG.key)) return false;
     if (busy) return true;                                     // 上一轮还没完，吞掉
-    run(text);
+    const cruise = window.ENGINE_UI?.getCruiseFacts?.();
+    if (cruise) runCruise(text, cruise);
+    else run(text);
     return true;
+  }
+
+  async function runCruise(question, facts) {
+    const ui = window.ENGINE_UI;
+    const revision = ui.getModelRevision();
+    const isCurrent = () => ui.getModelRevision() === revision;
+    const messages = [
+      { role: 'system', content: CRUISE_PROMPT + ' 对照或调整桨径时使用对应工具。' },
+      { role: 'user', content: JSON.stringify({ question, facts }) }
+    ];
+    const trace = [];
+    let summary = '';
+    busy = true;
+    setBusy(true);
+    pushUser(question);
+    const bubble = typingBubble();
+    try {
+      const data = await chat(messages, TIMEOUT_MS, false, CRUISE_TOOLS);
+      if (!isCurrent()) return;
+      let response = data?.choices?.[0]?.message;
+      const call = response?.tool_calls?.[0];
+      if (call) {
+        const { name, arguments: rawArgs } = call.function || {};
+        const args = safeParse(rawArgs) || {};
+        const explicitTarget = question.match(/(?:桨径|螺旋桨直径)[^，。？?]{0,16}?(?:调到|调整到|改到|改成|设为|设置为|设到)\s*(\d{2,3})\s*[%％]/)?.[1];
+        const apply = name === 'set_propeller_diameter' && !/如果|假如|对比|比较|会怎样|不要|别改/.test(question) &&
+          explicitTarget === String(args.percent);
+        const t0 = performance.now();
+        const out = name === 'compare_propeller_diameter' || apply
+          ? ui.cruiseExperiment(args.percent, apply)
+          : { ok: false, error: '要调整模型，请明确说「把桨径调到 105%」。' };
+        trace.push({ name, args, out, ms: performance.now() - t0 });
+        if (!out.ok) {
+          pushBot(renderRich(cruiseSummary(ui.getCruiseFacts()) + '\n' + out.error), { trace });
+          return;
+        }
+        const flag = apply ? '已应用桨径' : '试算桨径';
+        summary = `${flag} ${out.inputs.diameterPct}% · 可用桨推力 ${out.after.availableThrustKn.toFixed(3)} kN\n` +
+          `在同一目标推力下，所需轴功率 ${out.before.requiredShaftKw.toFixed(2)} → ${out.after.requiredShaftKw.toFixed(2)} kW`;
+        const liveInputs = ui.getCruiseFacts().inputs;
+        messages.push({ role: 'assistant', content: null, tool_calls: [call] },
+          { role: 'tool', tool_call_id: call.id, content: JSON.stringify(out) });
+        const interpreted = await chat(messages, TIMEOUT_MS, true);
+        if (!isCurrent()) return;
+        response = liveInputs === ui.getCruiseFacts().inputs ? interpreted?.choices?.[0]?.message : null;
+      } else if (facts.inputs !== ui.getCruiseFacts().inputs) {
+        response = null;
+      }
+      const content = typeof response?.content === 'string' ? response.content.trim() : '';
+      pushBot(renderRich(summary || cruiseSummary(ui.getCruiseFacts())) +
+        (content ? '<p>' + renderRich(content) + '</p>' : ''), { trace: trace.length ? trace : null });
+    } catch {
+      if (isCurrent()) pushBot(renderRich((summary || cruiseSummary(ui.getCruiseFacts())) + '\n在线讲解暂不可用。'), { trace: trace.length ? trace : null });
+    } finally {
+      bubble?.remove();
+      busy = false;
+      setBusy(false);
+      updatePill();
+    }
   }
 
   var CONDITION_FIELDS = [
@@ -1022,6 +1140,7 @@
     var trace = [];
     var retriedWithoutTools = false;
     var t0 = performance.now();
+    var modelRevision = window.ENGINE_UI?.getModelRevision?.();
 
     // C1：在每轮 messages 的 system 之后动态注入实时硬件状态块（不改动 SYSTEM_PROMPT 常量）
     var messages = [{ role: 'system', content: SYSTEM_PROMPT }];
@@ -1037,6 +1156,7 @@
         return;
       }
       chat(messages).then(function (data) {
+        if (modelRevision !== window.ENGINE_UI?.getModelRevision?.()) return finish();
         var choice = data && data.choices && data.choices[0];
         var msg = choice && choice.message;
         if (msg && msg.tool_calls && msg.tool_calls.length) {
@@ -1081,6 +1201,7 @@
         }
         finish(groundedReply(trace, trace.length ? '' : '**本轮没有执行工具**，AI 未修改工况台。若需调整，请明确要改的参数或目标。'));
       }).catch(function (e) {
+        if (modelRevision !== window.ENGINE_UI?.getModelRevision?.()) return finish();
         var why = describeError(e);
         lastError = why;
         var notice = trace.length
@@ -1092,6 +1213,10 @@
 
     function finish(content) {
       if (bubble) bubble.remove();
+      busy = false;
+      setBusy(false);
+      updatePill();
+      if (modelRevision !== window.ENGINE_UI?.getModelRevision?.()) return;
       var calls = trace.map(function (t) { return t.name + '()'; });
       pushBot(renderRich(content), { calls: calls, trace: trace.length ? trace : null });
       history.push({ role: 'user', content: text });
@@ -1099,10 +1224,6 @@
       stats.turns++;
       var dt = performance.now() - t0;
       stats.avgMs = stats.turns === 1 ? dt : (stats.avgMs * (stats.turns - 1) + dt) / stats.turns;
-      busy = false;
-      setBusy(false);
-      updatePill();
-
     }
   }
 
@@ -1368,6 +1489,8 @@
   // ============================ 导出 ============================
   window.AERO_LLM = {
     handle: handle,
+    requestCruiseNarration: requestCruiseNarration,
+    refreshCruiseStatus: refreshCruiseStatus,
     mentionsBirdStrikeClear: mentionsBirdStrikeClear,
     isBirdStrikeClearRequest: isBirdStrikeClearRequest,
     send: send,
