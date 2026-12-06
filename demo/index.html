@@ -194,9 +194,48 @@
         <div data-teaching-readout data-metric="egt"><span>排气 EGT</span><b id="oEgt">–</b><i>°C</i><em class="delta" id="dEgt"></em></div>
         <div data-teaching-readout data-metric="sfc"><span>耗油 SFC</span><b id="oSfc">–</b><i>kg/kN·h</i><em class="delta" id="dSfc"></em></div>
         <div data-teaching-readout data-metric="sm"><span>喘振裕度</span><b id="oSm">–</b><i>%</i><em class="delta" id="dSm"></em></div>
+        <div data-jet-readout hidden><span>总压比 OPR</span><b id="jetOpr">–</b><i>:1</i></div>
         <div data-cruise-readout hidden><span>所需轴功率</span><b id="requiredPower">–</b><i>kW</i></div>
         <div data-cruise-readout hidden><span>轴功率余量</span><b id="powerReserve">–</b><i>kW</i></div>
       </div>
+      <section id="jetControls" hidden aria-label="多构型喷气发动机工况">
+        <div class="sliders">
+          <label for="jetN1">
+            <span>油门 N1 <output id="jetN1Value" for="jetN1"></output></span>
+            <input type="range" step="1" id="jetN1">
+          </label>
+          <label for="jetH">
+            <span>高度 H <output id="jetHValue" for="jetH"></output></span>
+            <input type="range" step="200" id="jetH">
+          </label>
+          <label for="jetMa">
+            <span>马赫数 Ma <output id="jetMaValue" for="jetMa"></output></span>
+            <input type="range" step="0.02" id="jetMa">
+          </label>
+          <label for="jetT4" id="jetT4Wrap">
+            <span>涡轮前温度 T4 <output id="jetT4Value" for="jetT4"></output></span>
+            <input type="range" step="10" id="jetT4">
+          </label>
+          <label for="jetAb" id="jetAbWrap" hidden>
+            <span>加力燃烧室 AB <output id="jetAbValue" for="jetAb"></output></span>
+            <input type="range" min="0" max="100" step="5" id="jetAb" value="0">
+          </label>
+        </div>
+        <div class="presets">
+          <button type="button" id="jetPresetIdle">地面慢车</button>
+          <button type="button" id="jetPresetCruise">巡航</button>
+          <button type="button" id="jetPresetTakeoff">起飞</button>
+          <button type="button" id="jetReset">恢复默认</button>
+        </div>
+        <p id="jetMeta" class="muted" style="margin:6px 0 4px;font-size:12px;"></p>
+        <p id="jetAlert" role="status" hidden style="margin:4px 0 6px;font-size:12px;color:#ff9b6a;"></p>
+        <details class="bench">
+          <summary>计算方法与参数来源</summary>
+          <p id="jetAssumption"></p>
+          <p>采用 0D 稳态布雷顿循环与标准大气 ISA（含 11 km 对流层顶及超声速进气道总压恢复系数 MIL-E-5008B），用于展示不同构型发动机在涵道比、压比、加力与马赫数包线上的量级差异。</p>
+          <p><a id="jetSource" target="_blank" rel="noopener"></a> · <a href="https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/engines/" target="_blank" rel="noopener">NASA Glenn 航空推进原理</a></p>
+        </details>
+      </section>
       <section id="cruiseControls" hidden aria-label="螺旋桨巡航工况">
         <div class="sliders">
           <label for="cruiseSpeed">
@@ -345,6 +384,9 @@
 <script src="assets/cruise_models.js"></script>
 <script src="assets/cruise_geometry.js"></script>
 <script src="assets/cruise_ui.js"></script>
+<script src="assets/jet_models.js"></script>
+<script src="assets/jet_geometry.js"></script>
+<script src="assets/jet_ui.js"></script>
 <script src="assets/app.js"></script>
 <script src="assets/teaching_ui.js"></script>
 <script src="assets/md.js"></script>

@@ -652,6 +652,8 @@
     if (!nar || typeof nar.render !== 'function' || narratorBusy) return;
     var cruise = window.ENGINE_UI?.getCruiseFacts?.();
     if (cruise) return narrateCruiseStatus(nar, cruise);
+    var jet = window.ENGINE_UI?.getJetFacts?.();
+    if (jet) return narrateJetStatus(nar, jet);
     var nozzle = currentNozzleReference();
     if (nozzle) {
       if (typeof nar.open === 'function') nar.open();
@@ -920,6 +922,82 @@
     if (facts && nar?.isOpen()) nar.render(renderRich(cruiseSummary(facts)), { src: 'offline', silent: true });
   }
 
+  const JET_PROMPT = '你是航空发动机教学讲解助手，只能基于给定 JSON 里的真实工况数字、模型名称与部件说明作答，严禁编造外部试验数据。';
+
+  function jetSummary(facts) {
+    const { inputs, result } = facts;
+    const abPart = facts.hasAfterburner ? ` · 加力 ${inputs.ab.toFixed(0)}%` : ` · T4 ${inputs.t4.toFixed(0)} K`;
+    return `${facts.model} · N1 ${inputs.n1.toFixed(0)}% · H ${inputs.h.toFixed(0)} m · Ma ${inputs.ma.toFixed(2)}${abPart}\n` +
+      `推力 ${result.F.toFixed(1)} kN · EGT ${result.egt.toFixed(0)} °C · SFC ${result.sfc.toFixed(1)} kg/kN·h · OPR ${result.opr.toFixed(1)}:1 · BPR ${result.bpr.toFixed(2)}`;
+  }
+
+  async function requestJetNarration(facts, part) {
+    const data = await chat([
+      { role: 'system', content: JET_PROMPT + ' 用两句简短中文讲解。' },
+      { role: 'user', content: JSON.stringify({ task: part ? '讲解部件 ' + part : '讲解当前发动机工况特点', facts }) }
+    ], TIMEOUT_MS, true);
+    const text = readNarrationText(data);
+    if (!text) throw new Error('模型未返回可用的喷气讲解');
+    return text;
+  }
+
+  async function narrateJetStatus(nar, facts) {
+    const ui = window.ENGINE_UI;
+    const revision = ui.getModelRevision();
+    const summary = renderRich(jetSummary(facts));
+    nar.render(summary, { src: 'offline' });
+    if (!isOnline()) return;
+    narratorBusy = true;
+    nar.busy(true);
+    try {
+      const text = await requestJetNarration(facts);
+      if (ui.getModelRevision() === revision && ui.getJetFacts()?.inputs === facts.inputs && nar.isOpen()) {
+        nar.render(summary + '<p>' + renderRich(text) + '</p>', { src: 'llm', model: CFG.model });
+      }
+    } catch {
+      if (ui.getModelRevision() === revision && nar.isOpen()) {
+        nar.render(renderRich(jetSummary(ui.getJetFacts())) + '<p class="muted">在线讲解暂不可用。</p>', { src: 'offline' });
+      }
+    } finally {
+      narratorBusy = false;
+      nar.busy(false);
+    }
+  }
+
+  function refreshJetStatus() {
+    const nar = window.AERO_NARRATOR;
+    const facts = window.ENGINE_UI?.getJetFacts?.();
+    if (facts && nar?.isOpen()) nar.render(renderRich(jetSummary(facts)), { src: 'offline', silent: true });
+  }
+
+  async function runJet(question, facts) {
+    const ui = window.ENGINE_UI;
+    const revision = ui.getModelRevision();
+    const isCurrent = () => ui.getModelRevision() === revision;
+    busy = true;
+    setBusy(true);
+    pushUser(question);
+    const bubble = typingBubble();
+    try {
+      const data = await chat([
+        { role: 'system', content: JET_PROMPT + ' 结合涵道比、压比、推力与耗油率简明回答。' },
+        { role: 'user', content: JSON.stringify({ question, facts }) }
+      ], TIMEOUT_MS, true);
+      if (!isCurrent()) return;
+      const content = typeof data?.choices?.[0]?.message?.content === 'string'
+        ? data.choices[0].message.content.trim()
+        : '';
+      pushBot(renderRich(content || jetSummary(ui.getJetFacts())));
+    } catch {
+      if (isCurrent()) pushBot(renderRich(jetSummary(ui.getJetFacts()) + '\n在线讲解暂不可用。'));
+    } finally {
+      bubble?.remove();
+      busy = false;
+      setBusy(false);
+      updatePill();
+    }
+  }
+
   // 错误 → 人话
   function describeError(e) {
     if (!e) return '未知错误';
@@ -938,8 +1016,10 @@
     if (!CFG.enabled || !isValidKey(CFG.key)) return false;
     if (busy) return true;                                     // 上一轮还没完，吞掉
     const cruise = window.ENGINE_UI?.getCruiseFacts?.();
-    if (cruise) runCruise(text, cruise);
-    else run(text);
+    if (cruise) { runCruise(text, cruise); return true; }
+    const jet = window.ENGINE_UI?.getJetFacts?.();
+    if (jet) { runJet(text, jet); return true; }
+    run(text);
     return true;
   }
 
@@ -1498,6 +1578,8 @@
     close: closeModal,
     isOnline: isOnline,
     requestPartNarration: requestPartNarration,
+    requestJetNarration: requestJetNarration,
+    refreshJetStatus: refreshJetStatus,
     config: function () { return { enabled: CFG.enabled, base: CFG.base, model: CFG.model, hasKey: isValidKey(CFG.key) }; },
     tools: function () { return TOOL_SCHEMA.map(function (t) { return t.function.name; }); },
     stats: function () { return JSON.parse(JSON.stringify(stats)); },

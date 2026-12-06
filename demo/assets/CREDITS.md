@@ -36,7 +36,10 @@
 | [ATR 72-600 公开规格](https://www.atr-aircraft.com/wp-content/uploads/2022/06/ATR_Fiche72-600-3.pdf) | 厂商公开资料 | 支线涡桨巡航高度、速度与功率量级参照 |
 | [NASA X-57 巡航设计](https://ntrs.nasa.gov/citations/20180003474) · [巡航电机研究](https://ntrs.nasa.gov/citations/20190033258) | 公开研究 | 轻型电动螺旋桨任务条件与电机量级参照 |
 | [NASA Glenn 功率关系](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/power/) · [涡桨原理](https://www.grc.nasa.gov/www/k-12/airplane/Animation/turbtyp/etpr.html) | 公开教学资料 | 螺旋桨巡航功率估算与涡桨布置示意 |
-| [NASA Glenn 螺旋桨动量关系](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/propeller-thrust/) | 公开教学资料 | 用桨盘面积、诱导速度和功率关系计算改变桨径的影响 |
+| [NASA Glenn 螺旋桨动量关系](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/propeller-thrust/) | 公开教学资料 | 螺旋桨动量关系与桨径对比 |
+| [EASA / FAA 发动机型号合格证（GE90-115B 级）](https://www.easa.europa.eu/en/document-library/type-certificates/engine-cs-e) | 公开适航资料 | 宽体超大涵道比涡扇涵道比、总压比与起飞推力量级参照 |
+| [NASA Glenn 加力涡扇教学模型](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/afterburning-turbofan/)（参考 F110-GE-129 公开参数） | 公开教学资料 | 加力低涵道比战机涡扇干推/加力推力与耗油率对比 |
+| [NASA Glenn 涡喷教学模型](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/turbojet-engine/)（参考 GE J79 公开参数） | 公开教学资料 | 单轴无外涵涡喷（BPR=0）超声速推力与耗油率对比 |
 
 > 详解与交互参考见 `08_发动机仿真现状与AI提效.md` §8.6、`07_资料与来源.md` §7.2 / §7.7。
 > **几何为团队自建**（参数化建模），未使用第三方模型文件，因此没有模型许可问题。

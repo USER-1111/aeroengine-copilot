@@ -1,6 +1,7 @@
 (() => {
   const engines = [
-    { id: 'turbofan', name: '双轴分开排气涡扇', mission: '运输机高速巡航 · 3D 剖视与喷口参考实验' },
+    { id: 'turbofan', name: '双轴分开排气涡扇', mission: '窄体运输机高速巡航 · 3D 剖视与喷口参考实验' },
+    ...Object.values(window.AERO_JET_MODELS?.profiles || {}),
     ...Object.values(window.AERO_CRUISE_MODELS.profiles)
   ];
   const library = document.getElementById('engineLibrary');
