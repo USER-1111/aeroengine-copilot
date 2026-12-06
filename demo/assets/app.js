@@ -387,10 +387,16 @@
   let cruiseSelection = null;
   let cruiseControls;
   let cruiseReadings;
+  let activeJet = null;
+  let jetSelection = null;
+  let jetControls;
+  let jetReadings;
   let modelRevision = 0;
   const cruiseGeometries = new Map();
+  const jetGeometries = new Map();
   const modelMessages = new Map();
   const PROPELLER_VIEW = { theta: 2.06, phi: 1.21, r: 8.8, target: { x: -0.25, y: 0.02, z: 0 } };
+  const JET_VIEW = { theta: 1.06, phi: 1.24, r: 8.4, target: { x: 0.35, y: -0.05, z: 0 } };
   let jet;
   let shockCells;
   let nacelleMesh = null;     // 短舱：不在 5 个部件组里，爆炸/剖切时要单独处理
@@ -550,7 +556,7 @@
   function resetView(ms = 700) {
     clearHighlight();
     state.selected = null;
-    flyTo(activeCruise ? PROPELLER_VIEW : CAM_PRESETS.overview, ms);
+    flyTo(activeCruise ? PROPELLER_VIEW : activeJet ? JET_VIEW : CAM_PRESETS.overview, ms);
     return { ok: true };
   }
 
@@ -771,7 +777,7 @@
         fmt(readDuctResult(length).pressureLossPa, 1) + ' Pa\n教学设定：ρ 1.2 kg/m³，流速 30 m/s，水力直径 0.20 m，摩擦因子 0.02。';
     if (!ductExperiment) return;
     const { group, tube, reference, outlet } = ductExperiment;
-    group.visible = !activeCruise && $('geometryLab').open && nozzleAreaPercent === null;
+    group.visible = !activeCruise && !activeJet && $('geometryLab').open && nozzleAreaPercent === null;
     tube.scale.y = length;
     tube.position.x = length / 2;
     tube.material.opacity = ductSelected ? 0.56 : 0.26;
@@ -823,6 +829,7 @@
   function updateShellVisibility(visible) {
     shellMeshes.forEach((mesh) => { mesh.visible = visible; });
     activeCruise?.geometry.shells.forEach((mesh) => { mesh.visible = visible; });
+    activeJet?.geometry.shells.forEach((mesh) => { mesh.visible = visible; });
   }
 
   function forEachPartMesh(key, fn) {
@@ -1207,6 +1214,13 @@
       renderCruisePartCard(requestNarration);
       return;
     }
+    if (activeJet) {
+      if (!Object.hasOwn(activeJet.geometry.parts, key)) return;
+      jetSelection = key;
+      updateJetSelection();
+      renderJetPartCard(requestNarration);
+      return;
+    }
     if (key !== 'nozzle' && leaveNozzleReference()) updateUI();
     if (ductSelected) {
       ductSelected = false;
@@ -1239,6 +1253,13 @@
       $('partCard').hidden = true;
       return;
     }
+    if (activeJet) {
+      jetSelection = null;
+      visiblePartNarrationKey = null;
+      updateJetSelection();
+      $('partCard').hidden = true;
+      return;
+    }
     state.selected = null;
     visiblePartNarrationKey = null;
     Object.keys(parts).forEach((k) => {
@@ -1263,9 +1284,54 @@
         surface.emissive.setHex(selected ? 0x46c8ff : surface.userData.baseEmissive);
         surface.emissiveIntensity = selected ? 0.48 : surface.userData.baseIntensity;
       });
-      labels[key].classList.toggle('active', selected);
+      if (labels[key]) labels[key].classList.toggle('active', selected);
     }
     $('partChips').querySelectorAll('.chip').forEach(chip => chip.classList.toggle('on', chip.dataset.part === cruiseSelection));
+  }
+
+  function updateJetSelection() {
+    for (const [key, part] of Object.entries(activeJet.geometry.parts)) {
+      const selected = key === jetSelection;
+      part.group.traverse((mesh) => {
+        if (!mesh.isMesh || !mesh.material || !mesh.material.emissive) return;
+        const surface = mesh.material;
+        surface.emissive.setHex(selected ? 0x46c8ff : (surface.userData.baseEmissive || 0));
+        surface.emissiveIntensity = selected ? 0.48 : (surface.userData.baseIntensity || 0);
+      });
+      if (labels[key]) labels[key].classList.toggle('active', selected);
+    }
+    $('partChips').querySelectorAll('.chip').forEach(chip => chip.classList.toggle('on', chip.dataset.part === jetSelection));
+  }
+
+  function renderJetPartCard(requestNarration = false) {
+    if (!activeJet || !jetSelection || !jetReadings) return;
+    const part = activeJet.geometry.parts[jetSelection];
+    $('pcName').textContent = part.name;
+    $('pcFanCondition').hidden = true;
+    const { inputs, result } = jetReadings;
+    const key = JSON.stringify([activeJet.profile.id, jetSelection, inputs]);
+    const cached = partNarrationCache.get(key);
+    visiblePartNarrationKey = key;
+    showPartNarration(cached || part.desc, cached ? 'AI 部件讲解 · 已缓存' : '本地部件说明', Boolean(cached));
+    const rows = [
+      ['当前推力', fmt(result.F, 1) + ' kN'],
+      ['总压比 / 涵道比', fmt(result.opr, 1) + ':1 · BPR ' + fmt(result.bpr, 2)],
+      ['排气 EGT', fmt(result.egt, 0) + ' °C'],
+      ['耗油 SFC', fmt(result.sfc, 1) + ' kg/kN·h']
+    ];
+    $('pcMetrics').innerHTML = rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('');
+    $('partCard').hidden = false;
+    const llm = window.AERO_LLM;
+    if (!cached && requestNarration && llm?.isOnline() && llm.requestJetNarration && !partNarrationRequests.has(key)) {
+      partNarrationRequests.add(key);
+      showPartNarration(part.desc, '正在生成当前部件讲解…');
+      llm.requestJetNarration(jetFacts(), part.name).then(text => {
+        rememberPartNarration(key, text);
+        if (visiblePartNarrationKey === key) showPartNarration(text, 'AI 部件讲解', true);
+      }).catch(() => {
+        if (visiblePartNarrationKey === key) showPartNarration(part.desc, '本地讲解 · 在线讲解暂不可用');
+      }).finally(() => partNarrationRequests.delete(key));
+    }
   }
 
   function renderCruisePartCard(requestNarration = false) {
@@ -1401,7 +1467,7 @@
       ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       ray.setFromCamera(ndc, camera);
-      const pickable = activeCruise ? activeCruise.geometry.meshes : partMeshes;
+      const pickable = activeCruise ? activeCruise.geometry.meshes : activeJet ? activeJet.geometry.meshes : partMeshes;
       const hits = ray.intersectObjects(pickable.filter(mesh => mesh.visible), false);
       const hit = hits[0];
       if (!hit) { clearHighlight(); return; }
@@ -1457,9 +1523,9 @@
     const v = new THREE.Vector3();
     Object.keys(labels).forEach((k) => {
       const el = labels[k];
-      const cruisePart = activeCruise?.geometry.parts[k];
-      const anchor = (cruisePart ? cruisePart.anchor : partAnchors[k]).clone();
-      anchor.x += (cruisePart ? cruisePart.offset : EXPLODE_OFFSET[k]) * state.explode * 1.6;
+      const customPart = activeCruise?.geometry.parts[k] || activeJet?.geometry.parts[k];
+      const anchor = (customPart ? customPart.anchor : partAnchors[k]).clone();
+      anchor.x += (customPart ? customPart.offset : EXPLODE_OFFSET[k]) * state.explode * 1.6;
       anchor.y += 0.22;
       v.copy(anchor).project(camera);
       const visible = v.z < 1 && Math.abs(v.x) < 1.15 && Math.abs(v.y) < 1.15;
@@ -1483,6 +1549,51 @@
         if (!document.body.classList.contains('static')) rotor.rotation.x += load * (i === 0 ? 3.1 : 5.2) * dt;
       });
       Object.values(geometry.parts).forEach(part => { part.group.position.x = part.offset * state.explode * 1.6; });
+      updateLabels();
+      return;
+    }
+    if (activeJet && jetReadings) {
+      const { geometry } = activeJet;
+      const { inputs, result } = jetReadings;
+      const spin = (inputs.n1 / 100) * 2.8;
+      if (!document.body.classList.contains('static')) {
+        geometry.rotors.forEach((rotor, i) => {
+          rotor.rotation.x += spin * (i === 0 ? 1.0 : 1.45) * dt;
+        });
+      }
+      Object.values(geometry.parts).forEach(part => { part.group.position.x = part.offset * state.explode * 1.6; });
+
+      // 战斗机加力火焰稳定器发光 + 可调鱼鳞片喷管开合
+      const ab = result.abActive || 0;
+      if (geometry.abGlowMat && jetSelection !== 'afterburner') {
+        geometry.abGlowMat.emissiveIntensity = 0.22 + ab * 1.85;
+      }
+      if (geometry.nozzleFlaps && geometry.nozzleFlaps.length) {
+        const flapAngle = -0.20 + ab * 0.24; // 干推收敛，开加力扩张
+        geometry.nozzleFlaps.forEach((flap) => { flap.rotation.z = flapAngle; });
+      }
+      if (geometry.jet) {
+        const explodeFade = Math.max(0, 1 - state.explode * 1.8);
+        const nozzlePart = geometry.parts.nozzle;
+        const nozzleShift = nozzlePart ? nozzlePart.offset * state.explode * 1.6 : 0;
+        geometry.jet.position.x = geometry.jet.userData.baseX + nozzleShift;
+        const thrustScale = clamp((inputs.n1 - 18) / 82, 0.08, 1.0);
+        const lenScale = 0.45 + thrustScale * 0.72 + ab * 0.85;
+        const radScale = 0.72 + thrustScale * 0.28 + ab * 0.26;
+        geometry.jet.scale.set(lenScale, radScale, radScale);
+        geometry.jet.visible = explodeFade > 0.02;
+        const { outerMat, coreMat } = geometry.jet.userData;
+        outerMat.color.setHex(ab > 0.1 ? 0xff7728 : 0xff9244);
+        coreMat.color.setHex(ab > 0.25 ? 0xcbe8ff : 0xffe4a8);
+        outerMat.opacity = (0.18 + thrustScale * 0.24 + ab * 0.30) * explodeFade;
+        coreMat.opacity = (0.24 + thrustScale * 0.26 + ab * 0.36) * explodeFade;
+
+        const shockVis = clamp((result.nozzleMach - 1.05) / 0.8 + ab * 0.75, 0, 1) * explodeFade;
+        geometry.shockRings.forEach((diamond, idx) => {
+          diamond.material.opacity = shockVis * (0.62 - idx * 0.08);
+          diamond.material.color.setHex(ab > 0.2 ? 0xd2ecff : 0xffd7a0);
+        });
+      }
       updateLabels();
       return;
     }
@@ -1770,7 +1881,7 @@
   }
 
   function updateUI() {
-    if (activeCruise || nozzleAreaPercent !== null) return;
+    if (activeCruise || activeJet || nozzleAreaPercent !== null) return;
     const r = solve(true);
     $('vN1').textContent = fmt(state.n1, 0) + '%';
     $('vH').textContent = fmt(state.h, 0) + ' m';
@@ -1838,6 +1949,38 @@
     window.AERO_LLM?.refreshCruiseStatus?.();
   }
 
+  function updateJetReadouts(inputs, result) {
+    if (!activeJet) return;
+    jetReadings = { inputs, result };
+    updateReadout('oF', fmt(result.F, 1), true);
+    updateReadout('oEgt', fmt(result.egt, 0), true);
+    updateReadout('oSfc', fmt(result.sfc, 1), true);
+    updateReadout('jetOpr', fmt(result.opr, 1), true);
+    setDelta('dF', result.abActive > 0 ? '加力 ' + Math.round(result.abActive * 100) + '%' : 'BPR ' + fmt(result.bpr, 2));
+    setDelta('dEgt', '红线 ' + activeJet.profile.design.egtRedline + ' °C');
+    setDelta('dSfc', '燃油 ' + fmt(result.mf, 2) + ' kg/s');
+    const egtBox = $('oEgt').parentElement;
+    egtBox.classList.toggle('alarm', result.egt > activeJet.profile.design.egtRedline);
+    egtBox.classList.toggle('warn', result.egt > activeJet.profile.design.egtRedline - 60 && result.egt <= activeJet.profile.design.egtRedline);
+    if (jetSelection) renderJetPartCard();
+    window.AERO_LLM?.refreshJetStatus?.();
+  }
+
+  function jetFacts() {
+    if (!activeJet || !jetReadings) return null;
+    const { profile, geometry } = activeJet;
+    return {
+      model: profile.name,
+      id: profile.id,
+      mission: profile.mission,
+      source: profile.source,
+      assumption: profile.assumption,
+      hasAfterburner: profile.hasAfterburner,
+      ...jetReadings,
+      parts: Object.values(geometry.parts).map(({ name, desc }) => ({ name, desc }))
+    };
+  }
+
   function cruiseFacts() {
     if (!activeCruise) return null;
     const { profile, geometry } = activeCruise;
@@ -1861,19 +2004,32 @@
   }
 
   function selectEngineModel(id) {
-    const profiles = window.AERO_CRUISE_MODELS.profiles;
-    if (id !== 'turbofan' && !Object.hasOwn(profiles, id)) return { ok: false, error: '未知发动机模型' };
-    if (id === (activeCruise?.profile.id || 'turbofan')) return { ok: true, id };
+    const cruiseProfiles = window.AERO_CRUISE_MODELS.profiles;
+    const jetProfiles = window.AERO_JET_MODELS?.profiles || {};
+    const isCruise = Object.hasOwn(cruiseProfiles, id);
+    const isJet = Object.hasOwn(jetProfiles, id);
+    if (id !== 'turbofan' && !isCruise && !isJet) return { ok: false, error: '未知发动机模型' };
+    const currentId = activeCruise?.profile.id || activeJet?.profile.id || 'turbofan';
+    if (id === currentId) return { ok: true, id };
     if (!scene || !cruiseControls) return { ok: false, error: '3D 窗口尚未就绪' };
 
-    const profile = profiles[id];
-    if (profile && !cruiseGeometries.has(id)) {
+    const cruiseProfile = isCruise ? cruiseProfiles[id] : null;
+    const jetProfile = isJet ? jetProfiles[id] : null;
+    const customProfile = cruiseProfile || jetProfile;
+
+    if (cruiseProfile && !cruiseGeometries.has(id)) {
       const uncutMaterial = (color, options) => makeMat(color, { ...options, clippingPlanes: [] });
       const geometry = window.buildCruiseGeometry(id, { makeMat: uncutMaterial, lathe, cylinder });
       scene.add(geometry.root);
       cruiseGeometries.set(id, geometry);
     }
-    if (!activeCruise) {
+    if (jetProfile && !jetGeometries.has(id)) {
+      const uncutMaterial = (color, options) => makeMat(color, { ...options, clippingPlanes: [] });
+      const geometry = window.buildJetGeometry(id, { makeMat: uncutMaterial, lathe, cylinder });
+      scene.add(geometry.root);
+      jetGeometries.set(id, geometry);
+    }
+    if (!activeCruise && !activeJet) {
       if (window.TEACH_UI?.current()) window.TEACH_UI.exit();
       leaveNozzleReference();
       if (presetAnimId) { cancelAnimationFrame(presetAnimId); presetAnimId = 0; }
@@ -1883,42 +2039,71 @@
     clearHighlight();
     const messages = $('messages');
     const completedMessages = [...messages.children].filter(message => !message.querySelector('.typing'));
-    modelMessages.set(activeCruise?.profile.id || 'turbofan', completedMessages);
+    modelMessages.set(currentId, completedMessages);
     modelRevision += 1;
-    activeCruise = profile ? { profile, geometry: cruiseGeometries.get(id) } : null;
-    engineRoot.visible = !profile;
-    for (const [key, geometry] of cruiseGeometries) geometry.root.visible = key === id;
-    document.body.classList.toggle('propeller-active', Boolean(profile));
+
+    activeCruise = cruiseProfile ? { profile: cruiseProfile, geometry: cruiseGeometries.get(id) } : null;
+    activeJet = jetProfile ? { profile: jetProfile, geometry: jetGeometries.get(id) } : null;
+    engineRoot.visible = !customProfile;
+    for (const [key, geometry] of cruiseGeometries) geometry.root.visible = Boolean(cruiseProfile) && key === id;
+    for (const [key, geometry] of jetGeometries) geometry.root.visible = Boolean(jetProfile) && key === id;
+
+    document.body.classList.toggle('propeller-active', Boolean(customProfile));
     for (const name of ['teachingSliders', 'teachingCharts', 'modelSeg', 'tempLegend', 'enginePresets', 'geometryLab', 'engineBenchmark']) {
-      $(name).hidden = Boolean(profile);
+      $(name).hidden = Boolean(customProfile);
     }
-    document.querySelectorAll('[data-teaching-readout]').forEach(card => { card.hidden = Boolean(profile); });
-    document.querySelectorAll('[data-cruise-readout]').forEach(card => { card.hidden = !profile; });
-    $('cruiseControls').hidden = !profile;
-    $('controlsTitle').textContent = profile ? '工况台 · ' + profile.name : '工况台';
-    $('stageTitle').textContent = profile ? profile.name + ' · 结构示意' : '双轴分开排气涡扇 · 剖视';
-    $('stageSubtitle').textContent = profile ? profile.mission : '5 个部件可点击 · 拖动剖切面看内部';
-    $('modelFooter').textContent = profile ? '稳态巡航功率估算 · 断网可用' : '代理模型：离线拟合 · 误差已标注 · 断网可用';
-    $('thrustLabel').textContent = profile ? '可用桨推力' : '推力';
-    $('cruiseQuick').hidden = !profile;
-    $('assistantSubtitle').textContent = profile ? '巡航讲解与桨径实验 · 数字来自当前模型' : '知识库 + 工具调用 · 数字只从仿真取';
-    $('ask').placeholder = profile ? '问巡航工况，或试试「把桨径调到 105%」' : '问一句，发动机就动给你看…';
+    // 读数卡显隐：默认涡扇显示全部 teaching；新喷气显示 F/EGT/SFC + OPR；螺旋桨显示 F + 轴功率/余量
+    document.querySelectorAll('[data-teaching-readout]').forEach(card => {
+      if (cruiseProfile) card.hidden = true;
+      else if (jetProfile) card.hidden = card.dataset.metric === 'sm';
+      else card.hidden = false;
+    });
+    document.querySelectorAll('[data-jet-readout]').forEach(card => { card.hidden = !jetProfile; });
+    document.querySelectorAll('[data-cruise-readout]').forEach(card => { card.hidden = !cruiseProfile; });
+    $('cruiseControls').hidden = !cruiseProfile;
+    $('jetControls').hidden = !jetProfile;
+
+    $('controlsTitle').textContent = customProfile ? '工况台 · ' + customProfile.name : '工况台';
+    $('stageTitle').textContent = customProfile ? customProfile.name + ' · 结构示意' : '双轴分开排气涡扇 · 剖视';
+    $('stageSubtitle').textContent = customProfile ? customProfile.mission : '5 个部件可点击 · 拖动剖切面看内部';
+    $('modelFooter').textContent = cruiseProfile
+      ? '稳态巡航功率估算 · 断网可用'
+      : jetProfile
+        ? '0D 布雷顿循环估算 · 公开参数量级 · 断网可用'
+        : '代理模型：离线拟合 · 误差已标注 · 断网可用';
+    $('thrustLabel').textContent = cruiseProfile ? '可用桨推力' : '推力';
+    $('cruiseQuick').hidden = !cruiseProfile;
+    $('assistantSubtitle').textContent = cruiseProfile
+      ? '巡航讲解与桨径实验 · 数字来自当前模型'
+      : jetProfile
+        ? '多构型喷气工况讲解 · 数字来自当前 0D 循环'
+        : '知识库 + 工具调用 · 数字只从仿真取';
+    $('ask').placeholder = cruiseProfile
+      ? '问巡航工况，或试试「把桨径调到 105%」'
+      : jetProfile
+        ? '问当前构型特点、涵道比、加力或巡航推力差异…'
+        : '问一句，发动机就动给你看…';
     messages.replaceChildren(...(modelMessages.get(id) || []));
-    window.AERO_FLOW?.setEnabled(!profile && $('flowOn').checked);
-    window.AERO_SOUND?.setModelMuted?.(Boolean(profile));
+    window.AERO_FLOW?.setEnabled(!customProfile && $('flowOn').checked);
+    window.AERO_SOUND?.setModelMuted?.(Boolean(customProfile));
     updateDuctExperiment();
     updateShellVisibility($('shellOn').checked);
 
-    renderPartNavigation(activeCruise?.geometry.parts || PART_META);
-    if (profile) {
-      cruiseControls.select(profile);
+    renderPartNavigation(activeCruise?.geometry.parts || activeJet?.geometry.parts || PART_META);
+    if (cruiseProfile) {
+      cruiseControls.select(cruiseProfile);
       if (!messages.children.length) addMsg('bot', '可以问当前巡航工况，也可以比较桨径变化对轴功率的影响。');
+    } else if (jetProfile) {
+      jetControls?.select(jetProfile);
+      if (!messages.children.length) {
+        addMsg('bot', '已切换至「' + jetProfile.name + '」。可拖动右侧工况滑杆或点击部件，比较它与民航窄体涡扇在涵道比、推力与耗油率上的差异。');
+      }
     } else {
       updateReadout('oF', fmt(solve(true).F, 1), true);
       updateUI();
       emitState();
     }
-    flyTo(profile ? PROPELLER_VIEW : CAM_PRESETS.overview, 480);
+    flyTo(cruiseProfile ? PROPELLER_VIEW : jetProfile ? JET_VIEW : CAM_PRESETS.overview, 480);
     return { ok: true, id };
   }
 
@@ -1934,7 +2119,7 @@
     if (stateEventTimer) clearTimeout(stateEventTimer);
     stateEventTimer = setTimeout(() => {
       stateEventTimer = null;
-      if (activeCruise) return;
+      if (activeCruise || activeJet) return;
       try {
         const r = solve(true);
         const detail = {
@@ -2218,7 +2403,7 @@
   function ask(text) {
     if (!text) return;
     const L = window.AERO_LLM;
-    if (activeCruise) {
+    if (activeCruise || activeJet) {
       if (!L?.handle(text)) askLocal(text);
       return;
     }
@@ -2278,6 +2463,16 @@
       addMsg('bot', scope + '：可用桨推力 ' + fmt(result.availableThrustKn, 3) + ' kN，所需轴功率 ' +
         fmt(result.requiredShaftKw, 2) + ' kW，功率余量 ' + fmt(result.reserveKw, 2) +
         ' kW。可在工况台拖动桨径滑杆，或启用在线模型解读结果。');
+      return;
+    }
+    if (activeJet && jetReadings) {
+      const { profile } = activeJet;
+      const { inputs, result } = jetReadings;
+      const abNote = profile.hasAfterburner ? ('，加力 ' + fmt(inputs.ab, 0) + '%') : '';
+      addMsg('bot', '当前「' + profile.name + '」工况（N1 ' + fmt(inputs.n1, 0) + '% · H ' + fmt(inputs.h, 0) +
+        ' m · Ma ' + fmt(inputs.ma, 2) + abNote + '）：推力 ' + fmt(result.F, 1) + ' kN，排气 EGT ' +
+        fmt(result.egt, 0) + ' °C，耗油 SFC ' + fmt(result.sfc, 1) + ' kg/kN·h，总压比 ' +
+        fmt(result.opr, 1) + ':1，涵道比 ' + fmt(result.bpr, 2) + '。' + profile.assumption);
       return;
     }
     const t = typing();
@@ -2359,6 +2554,7 @@
 
     $('partClose').addEventListener('click', clearHighlight);
     cruiseControls = window.bindCruiseControls(updateCruiseReadouts);
+    jetControls = window.bindJetControls?.(updateJetReadouts);
 
     // 滑杆
     const sliders = [
@@ -2519,9 +2715,10 @@
   // ============================================================
   window.ENGINE_UI = {
     selectModel: selectEngineModel,
-    getModelId() { return activeCruise?.profile.id || 'turbofan'; },
+    getModelId() { return activeCruise?.profile.id || activeJet?.profile.id || 'turbofan'; },
     getModelRevision() { return modelRevision; },
     getCruiseFacts: cruiseFacts,
+    getJetFacts: jetFacts,
     cruiseExperiment,
     getGeometryState() {
       return { fanDiameterRatio: state.fanD, duct: readDuctResult(), nozzle: readNozzleSetting() };
