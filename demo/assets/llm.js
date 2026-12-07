@@ -871,7 +871,7 @@
   }
 
   const CRUISE_PROMPT = '你是民用推进教学演示的讲解员。仅根据给出的当前螺旋桨模型、工况、部件资料和本地工具结果回答。' +
-    '讲清基准桨效率、桨盘面积、诱导速度和轴功率余量的因果关系，避免把教学假设写成实机数据。读数会单独显示，正文只解释趋势与原理，不复述数值。';
+    '讲清基准桨效率、桨盘面积、诱导速度和轴功率余量的因果关系，避免把教学假设写成实机数据。读数会单独显示，正文只解释趋势与原理，不复述数值。' + HIGHLIGHT_GUIDANCE;
   const CRUISE_TOOLS = [
     fn('compare_propeller_diameter', '对照指定的桨径百分比。只计算结果，适合“如果/比较/对比”的问题。', { percent: num('相对基准桨径的整数百分比', 90, 110) }, ['percent']),
     fn('set_propeller_diameter', '只在用户明确要求把桨径调到指定绝对百分比时执行。', { percent: num('相对基准桨径的整数百分比', 90, 110) }, ['percent'])
@@ -922,7 +922,7 @@
     if (facts && nar?.isOpen()) nar.render(renderRich(cruiseSummary(facts)), { src: 'offline', silent: true });
   }
 
-  const JET_PROMPT = '你是航空发动机教学讲解助手，只能基于给定 JSON 里的真实工况数字、模型名称与部件说明作答，严禁编造外部试验数据。';
+  const JET_PROMPT = '你是航空发动机教学讲解助手，只能基于给定 JSON 里的真实工况数字、模型名称与部件说明作答，严禁编造外部试验数据。' + HIGHLIGHT_GUIDANCE;
 
   function jetSummary(facts) {
     const { inputs, result } = facts;

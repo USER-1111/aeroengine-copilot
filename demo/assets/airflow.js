@@ -12,6 +12,15 @@
   var X0 = -2.78;             // 进气口（略缩进机匣内，避免流线戳到唇口外）
   var X1 = 3.12;              // 尾喷口
 
+  // Each band specifies inlet x, outlet x and the radial scale at each end.
+  var layouts = {
+    widebody_turbofan: { core: [-2.85, 3.6, 1.5, 0.85], bypass: [-2.85, 1.65, 1.9, 1.45] },
+    fighter_turbofan: { core: [-3.02, 3.1, 1.15, 0.9], bypass: [-3.02, 0.9, 0.98, 0.72] },
+    turbojet: { core: [-2.85, 3.05, 1, 0.7], opacityScale: 0.8 },
+    turboprop: { bypass: [-3.35, 2.45, 2.1, 1.45] },
+    electric: { bypass: [-3.35, 2.1, 2.1, 1.45] }
+  };
+  var layout;
   var group = null;
   var tubes = [];
   var trailGeo = null, trailMat = null;
@@ -107,7 +116,7 @@
       if (!col) continue;
       for (var i = 0; i < pos.count; i += 1) {
         var x = pos.getX(i);
-        var u = clamp01((x - X0) / (X1 - X0));
+        var u = clamp01((x - mesh.userData.start) / mesh.userData.length);
         stationColor(u, st, t2C, tmp).multiplyScalar(gain);
         col.setXYZ(i, tmp.r, tmp.g, tmp.b);
       }
@@ -116,15 +125,19 @@
   }
 
   function buildPath(isCore, r0, ang0, swirl) {
+    var band = layout && (isCore ? layout.core : layout.bypass);
+    var start = band ? band[0] : X0;
+    var end = band ? band[1] : X1;
     var pts = [];
     for (var k = 0; k < SAMPLES; k += 1) {
       var u = k / (SAMPLES - 1);
-      var x = X0 + u * (X1 - X0);
+      var x = start + u * (end - start);
       var r = radiusAt(u, isCore, r0);
+      if (band) r *= band[2] + (band[3] - band[2]) * u;
       var a = ang0 + swirl * u;
       pts.push(new THREE.Vector3(x, Math.cos(a) * r, Math.sin(a) * r));
     }
-    return { pts: pts, core: isCore };
+    return { pts: pts, core: isCore, start: start, length: end - start };
   }
 
   function buildTube(path, radius, opacity) {
@@ -137,7 +150,7 @@
     var tmp = new THREE.Color();
     for (var i = 0; i < pos.count; i += 1) {
       var x = pos.getX(i);
-      var u = Math.max(0, Math.min(1, (x - X0) / (X1 - X0)));
+      var u = Math.max(0, Math.min(1, (x - path.start) / path.length));
       if (path.core) {
         rampColor(u, tmp);
       } else {
@@ -161,6 +174,8 @@
 
     var mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
+    mesh.userData.start = path.start;
+    mesh.userData.length = path.length;
     mesh.userData.core = !!path.core;
     mesh.userData.baseOpacity = opacity;
     return mesh;
@@ -170,6 +185,7 @@
     if (started || !scene || typeof THREE === 'undefined') return false;
 
     var opts = api || {};
+    layout = layouts[opts.modelId];
     group = new THREE.Group();
     group.userData.clipPlanes = opts.clipPlane ? [opts.clipPlane] : [];
     scene.add(group);
@@ -178,7 +194,7 @@
     tubes = [];
 
     // 核心流
-    for (var i = 0; i < CORE_PATHS; i += 1) {
+    for (var i = 0; (!layout || layout.core) && i < CORE_PATHS; i += 1) {
       var pc = buildPath(true, 0.30 + rnd() * 0.18, rnd() * Math.PI * 2, (rnd() - 0.5) * 1.1);
       paths.push(pc);
       var m1 = buildTube(pc, 0.028, 0.34);     // 主气带（突出核心高温渐变）
@@ -190,7 +206,7 @@
     }
 
     // 外涵（略降不透明度，避免冷蓝外涵盖住核心高温流）
-    for (var j = 0; j < BYPASS_PATHS; j += 1) {
+    for (var j = 0; (!layout || layout.bypass) && j < BYPASS_PATHS; j += 1) {
       var pb = buildPath(false, 0.60 + rnd() * 0.18, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.9);
       paths.push(pb);
       var m2 = buildTube(pb, 0.013, 0.09);
@@ -241,6 +257,7 @@
     group.visible = enabled && explodeFade > 0.01;
     if (!group.visible) return;
 
+    if (state && state.diameterPct) group.scale.set(1, state.diameterPct / 100, state.diameterPct / 100);
     var n1 = (state && typeof state.n1 === 'number') ? state.n1 : 85;
     var nNorm = clamp01(n1 / 100);
     // 非线性流速跨度：慢车(20%) ~0.59，起飞(100%) ~4.75（~8x 对比，肉眼显著）
@@ -282,13 +299,14 @@
     if (result && typeof result.egt === 'number') {
       hot = Math.max(0, Math.min(1, (result.egt - 500) / 450));
     }
-    trailMat.opacity = (0.74 + 0.24 * hot) * explodeFade;
+    var flowOpacity = explodeFade * (layout?.opacityScale ?? 1);
+    trailMat.opacity = (0.74 + 0.24 * hot) * flowOpacity;
 
     for (var t = 0; t < tubes.length; t += 1) {
       var mesh = tubes[t];
       var isCore = !!mesh.userData.core;
       var boost = isCore ? (0.85 + 0.40 * hot) : 0.90;
-      mesh.material.opacity = mesh.userData.baseOpacity * boost * explodeFade;
+      mesh.material.opacity = mesh.userData.baseOpacity * boost * flowOpacity;
     }
   }
 

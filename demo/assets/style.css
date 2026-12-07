@@ -1058,7 +1058,6 @@ input[type="range"]::-moz-range-thumb {
 .propeller-active #cutawayControl,
 .propeller-active #quick,
 .propeller-active #quickLLM,
-.propeller-active #flowControl,
 .propeller-active #soundControl,
 .propeller-active #shockLegend { display: none; }
 #cruiseQuick[hidden] { display: none; }
