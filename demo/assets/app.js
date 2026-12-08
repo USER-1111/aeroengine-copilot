@@ -412,12 +412,12 @@
   // 相机预设：theta/phi 是球坐标角度，r 是距离，target 是看向的点。
   // 各部件是沿 X 轴躺着的，x 值取自 buildEngine 里的 partAnchors。
   const CAM_PRESETS = {
-    overview:  { theta: 1.08, phi: 1.22, r: 6.9, target: { x: 0.18, y: -0.10, z: 0 } },
-    fan:       { theta: 1.30, phi: 1.34, r: 4.2, target: { x: -2.45, y: 0.50, z: 0 } },
-    lpc:       { theta: 1.20, phi: 1.30, r: 4.0, target: { x: -1.15, y: 0.45, z: 0 } },
+    overview: { theta: 1.08, phi: 1.22, r: 6.9, target: { x: 0.18, y: -0.10, z: 0 } },
+    fan: { theta: 1.30, phi: 1.34, r: 4.2, target: { x: -2.45, y: 0.50, z: 0 } },
+    lpc: { theta: 1.20, phi: 1.30, r: 4.0, target: { x: -1.15, y: 0.45, z: 0 } },
     combustor: { theta: 1.05, phi: 1.28, r: 3.6, target: { x: 0.20, y: 0.35, z: 0 } },
-    hpt:       { theta: 0.90, phi: 1.30, r: 3.8, target: { x: 1.15, y: 0.40, z: 0 } },
-    nozzle:    { theta: 0.75, phi: 1.34, r: 4.4, target: { x: 2.55, y: 0.40, z: 0 } }
+    hpt: { theta: 0.90, phi: 1.30, r: 3.8, target: { x: 1.15, y: 0.40, z: 0 } },
+    nozzle: { theta: 0.75, phi: 1.34, r: 4.4, target: { x: 2.55, y: 0.40, z: 0 } }
   };
 
   // 爆炸视图：各部件沿 X 轴推开的比例（中心件不动，越靠外推得越远）
@@ -495,8 +495,8 @@
   // ============================================================
 
   const TEMP_STOPS = [
-    { t: 200,  c: new THREE.Color(0x3f7bd9) },   // 冷蓝
-    { t: 700,  c: new THREE.Color(0xe8c85a) },   // 金黄
+    { t: 200, c: new THREE.Color(0x3f7bd9) },   // 冷蓝
+    { t: 700, c: new THREE.Color(0xe8c85a) },   // 金黄
     { t: 1250, c: new THREE.Color(0xf06a2b) },   // 橙红
     { t: 1700, c: new THREE.Color(0xc91812) }    // 炽红（覆盖 T4 1600–1950 K ≈ 1327–1677 °C）
   ];
@@ -774,7 +774,7 @@
     $('ductSpan').style.width = (length / Number(slider.max) * 100) + '%';
     $('ductLoss').textContent = '流道长度 ' + fmt(baseline, 2) + ' → ' + fmt(length, 2) + ' m\n' +
       '基准压降 ' + fmt(readDuctResult(baseline).pressureLossPa, 1) + ' Pa → 当前 ' +
-        fmt(readDuctResult(length).pressureLossPa, 1) + ' Pa\n教学设定：ρ 1.2 kg/m³，流速 30 m/s，水力直径 0.20 m，摩擦因子 0.02。';
+      fmt(readDuctResult(length).pressureLossPa, 1) + ' Pa\n教学设定：ρ 1.2 kg/m³，流速 30 m/s，水力直径 0.20 m，摩擦因子 0.02。';
     if (!ductExperiment) return;
     const { group, tube, reference, outlet } = ductExperiment;
     group.visible = !activeCruise && !activeJet && $('geometryLab').open && nozzleAreaPercent === null;
@@ -1387,7 +1387,7 @@
 
     const intro = part === 'fan' && result.inputs.fanD !== 1 && !result.fault
       ? '风扇直径已调整为基准的 ' + fmt(result.inputs.fanD, 2) +
-        ' 倍。当前教学模型按进气面积缩放流量，模拟故障状态为未注入。'
+      ' 倍。当前教学模型按进气面积缩放流量，模拟故障状态为未注入。'
       : PART_META[part].desc;
     if (partNarrationRequests.has(key)) {
       showPartNarration(intro, '正在生成当前工况讲解…');
@@ -1545,8 +1545,9 @@
     if (activeCruise) {
       const { geometry, profile } = activeCruise;
       const load = clamp(cruiseReadings.result.requiredShaftKw / profile.maxShaftKw, 0, 1);
+      const propSpeed = profile.id === 'electric' ? 7.5 : 3.1;
       geometry.rotors.forEach((rotor, i) => {
-        if (!document.body.classList.contains('static')) rotor.rotation.x += load * (i === 0 ? 3.1 : 5.2) * dt;
+        if (!document.body.classList.contains('static')) rotor.rotation.x += load * (i === 0 ? propSpeed : 5.2) * dt;
       });
       Object.values(geometry.parts).forEach(part => { part.group.position.x = part.offset * state.explode * 1.6; });
       updateLabels();
