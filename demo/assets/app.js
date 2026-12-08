@@ -404,6 +404,7 @@
   let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
   let orbit = { theta: 1.08, phi: 1.22, r: 6.9, target: { x: 0.18, y: -0.10, z: 0 } };
   let autoSpin = 0;
+  const moveKeys = new Set();
 
   // ============================================================
   // 2.5 相机预设、爆炸视图、相机补间（B：分步讲解用）
@@ -1697,7 +1698,21 @@
 
     update3D(dt);
 
-    if (!dragging && !camTween.active) {
+    if (moveKeys.size) {
+      camTween.active = false;
+      autoSpin = 0;
+      const moveSpeed = Math.max(1.8, orbit.r * 0.45) * dt;
+      const spM = Math.sin(orbit.phi), cpM = Math.cos(orbit.phi);
+      const ctM = Math.cos(orbit.theta), stM = Math.sin(orbit.theta);
+      const rx = stM, rz = -ctM;
+      const fx = -spM * ctM, fy = -cpM, fz = -spM * stM;
+      const upDown = (moveKeys.has('Space') ? 1 : 0) - (moveKeys.has('ShiftLeft') ? 1 : 0);
+      const leftRight = (moveKeys.has('KeyD') ? 1 : 0) - (moveKeys.has('KeyA') ? 1 : 0);
+      const fwdBack = (moveKeys.has('KeyW') ? 1 : 0) - (moveKeys.has('KeyS') ? 1 : 0);
+      orbit.target.x = clamp(orbit.target.x + (rx * leftRight + fx * fwdBack) * moveSpeed, -8, 8);
+      orbit.target.y = clamp(orbit.target.y + (upDown + fy * fwdBack) * moveSpeed, -4, 4);
+      orbit.target.z = clamp(orbit.target.z + (rz * leftRight + fz * fwdBack) * moveSpeed, -8, 8);
+    } else if (!dragging && !camTween.active) {
       autoSpin += dt;
       if (autoSpin > 3) orbit.theta = wrapPi(orbit.theta + dt * 0.05);
     }
@@ -2665,12 +2680,28 @@
     const vp = $('viewport');
     if (vp) vp.addEventListener('dblclick', () => resetView(700));
 
+    const isTypingTarget = (el) => {
+      if (!el) return false;
+      const tag = (el.tagName || '').toLowerCase();
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(el.isContentEditable);
+    };
+    const MOVE_CODES = new Set(['KeyW', 'KeyS', 'KeyA', 'KeyD', 'Space', 'ShiftLeft']);
+
     document.addEventListener('keydown', (e) => {
-      if (e.key !== 'r' && e.key !== 'R') return;
-      const tag = ((e.target && e.target.tagName) || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea') return;    // 别抢输入框里的 r
-      resetView(700);
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTypingTarget(e.target) || document.querySelector('dialog[open]')) return;
+      if (e.code === 'KeyR') {
+        moveKeys.clear();
+        resetView(700);
+      } else if (MOVE_CODES.has(e.code)) {
+        if (e.code === 'Space') e.preventDefault();
+        moveKeys.add(e.code);
+      }
     });
+    document.addEventListener('keyup', (e) => {
+      if (moveKeys.delete(e.code) && !moveKeys.size) pokeIdle();
+    });
+    window.addEventListener('blur', () => { moveKeys.clear(); });
   }
 
   function start() {
