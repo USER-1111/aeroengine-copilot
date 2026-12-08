@@ -66,8 +66,29 @@ window.buildCruiseGeometry = function (id, { makeMat, lathe, cylinder }) {
   blade.closePath();
   const bladeGeo = new T.ExtrudeGeometry(blade, { depth: 0.045, bevelEnabled: true, bevelSize: 0.022, bevelThickness: 0.013, bevelSegments: 2, curveSegments: 12 });
   const turboprop = id === 'turboprop';
-  const propRotor = bladedDisk(propeller, -2.62, turboprop ? 6 : 3, bladeGeo, 0.50, steel());
-  add(propRotor, lathe([[0, -0.40], [0.10, -0.33], [0.21, -0.11], [0.23, 0.12], [0, 0.12]], blue()));
+  let bladeSurface = steel();
+  if (!turboprop) {
+    const positions = bladeGeo.attributes.position;
+    const colors = [];
+    const graphite = new T.Color(0x414b55);
+    const tip = new T.Color(0xd5c58e);
+    for (let i = 0; i < positions.count; i++) {
+      const span = T.MathUtils.clamp((positions.getY(i) - 0.18) / 1.36, 0, 1);
+      const pitch = 0.93 + 0.50 * span;
+      const chord = positions.getX(i);
+      const thickness = (positions.getZ(i) - 0.0225) * (1 - 0.48 * span);
+      positions.setXYZ(i, chord * Math.cos(pitch) + thickness * Math.sin(pitch),
+        positions.getY(i), -chord * Math.sin(pitch) + thickness * Math.cos(pitch) + 0.11 * span * span);
+      const color = span > 0.92 ? tip : graphite;
+      colors.push(color.r, color.g, color.b);
+    }
+    bladeGeo.computeVertexNormals();
+    bladeGeo.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+    bladeSurface = makeMat(0xffffff, { metalness: 0.28, roughness: 0.44, vertexColors: true });
+  }
+  const propRotor = bladedDisk(propeller, -2.62, turboprop ? 6 : 3, bladeGeo, turboprop ? 0.50 : 0, bladeSurface);
+  add(propRotor, lathe([[0, -0.40], [0.10, -0.33], [0.21, -0.11], [0.23, 0.12], [0, 0.12]], turboprop ? blue() : steel()));
+  if (!turboprop) ring(propRotor, 0.10, 0.22, steel());
   const propReference = new T.Mesh(
     new T.TorusGeometry(1.54, 0.012, 8, 72),
     new T.MeshBasicMaterial({ color: 0xecc575, transparent: true, opacity: 0.75, depthWrite: false })
@@ -110,25 +131,59 @@ window.buildCruiseGeometry = function (id, { makeMat, lathe, cylinder }) {
     const rotor = new T.Group();
     motor.add(rotor);
     add(rotor, cylinder(0.29, 0.29, 1.0, steel()), -1.22);
-    for (const x of [-1.66, -1.46, -1.26, -1.06, -0.86]) ring(motor, x, 0.40, copper());
-    for (const x of [-1.69, -0.76]) ring(motor, x, 0.53, blue(), true);
+    rotors.push(rotor);
+    const iron = makeMat(0x58616a, { metalness: 0.85, roughness: 0.38 });
+    const magnets = new T.BoxGeometry(0.80, 0.046, 0.11);
+    magnets.translate(0, 0.295, 0);
+    bladedDisk(rotor, -1.22, 12, magnets, 0, iron);
+
+    // Each elongated loop wraps around a stationary axial tooth.
+    const windingPath = new T.CatmullRomCurve3([
+      [-0.37, 0.40, -0.065], [0.37, 0.40, -0.065], [0.43, 0.41, 0],
+      [0.37, 0.40, 0.065], [-0.37, 0.40, 0.065], [-0.43, 0.41, 0]
+    ].map(point => new T.Vector3(...point)), true, 'centripetal');
+    const enamel = makeMat(0xb36a39, { metalness: 0.72, roughness: 0.32 });
+    for (let turn = 0; turn < 3; turn++) {
+      const winding = new T.TubeGeometry(windingPath, 48, 0.017, 8, true);
+      bladedDisk(motor, -1.22, 12, winding, 0, enamel);
+      if (turn < 2) {
+        // Instances share each turn's geometry; offset the next turn separately.
+        windingPath.points.forEach(point => { point.y += 0.027; });
+      }
+    }
+    for (const x of [-1.70, -0.75]) ring(motor, x, 0.53, steel(), true);
     add(motor, lathe([[0.37, -1.95], [0.53, -1.75], [0.53, -0.72], [0.39, -0.6]], casing()), 0, true);
 
     const inverter = section('inverter', '逆变器', '将电池直流电变换为电机所需的交流电，并控制输出。', -0.09, 0.56, 0.28);
-    add(inverter, new T.Mesh(new T.BoxGeometry(0.86, 0.64, 0.94), blue()), -0.08, true);
+    add(inverter, new T.Mesh(new T.BoxGeometry(0.86, 0.64, 0.94), iron), -0.08, true);
     for (let i = 0; i < 6; i += 1) {
       const fin = add(inverter, new T.Mesh(new T.BoxGeometry(0.07, 0.16, 0.80), steel()), -0.42 + i * 0.13, true);
       fin.position.y = 0.36;
     }
-    const boards = makeMat(0x43a6ab, { metalness: 0.2 });
-    add(inverter, new T.Mesh(new T.BoxGeometry(0.70, 0.22, 0.73), boards), -0.06);
+    const boards = makeMat(0x24645b, { metalness: 0.2 });
+    add(inverter, new T.Mesh(new T.BoxGeometry(0.70, 0.045, 0.73), boards), -0.06);
 
+    const moduleSurface = makeMat(0x323a40, { metalness: 0.25, roughness: 0.55 });
+    for (const x of [-0.27, -0.06, 0.15]) {
+      const module = add(inverter, new T.Mesh(new T.BoxGeometry(0.13, 0.10, 0.39), moduleSurface), x);
+      module.position.y = 0.07;
+    }
     const battery = section('battery', '电池组', '为逆变器提供电能。本实验计算单台电机的轴功率余量。', 1.37, 0.56, 0.75);
     add(battery, new T.Mesh(new T.BoxGeometry(1.98, 0.77, 1.12), casing()), 1.40, true);
-    for (let i = 0; i < 5; i += 1) add(battery, new T.Mesh(new T.BoxGeometry(0.29, 0.58, 0.83), blue()), 0.69 + i * 0.35);
+    const cellSurface = makeMat(0x527570, { metalness: 0.52, roughness: 0.39 });
+    const cell = new T.BoxGeometry(0.29, 0.58, 0.83);
+    const terminal = new T.CylinderGeometry(0.044, 0.044, 0.065, 12);
+    const contacts = steel();
+    for (let i = 0; i < 5; i++) {
+      const x = 0.69 + i * 0.35;
+      add(battery, new T.Mesh(cell, cellSurface), x);
+      for (const z of [-0.28, 0.28]) {
+        add(battery, new T.Mesh(terminal, contacts), x).position.set(x, 0.324, z);
+      }
+    }
     for (const z of [-0.28, 0.28]) {
       const bus = add(battery, new T.Mesh(new T.BoxGeometry(1.79, 0.05, 0.085), copper()), 1.40);
-      bus.position.set(1.40, 0.29, z);
+      bus.position.set(1.40, 0.323, z);
     }
   }
 

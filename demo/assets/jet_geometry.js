@@ -1,9 +1,9 @@
 /* 航发智擎 · 多构型喷气发动机 3D 程序化建模（宽体涡扇 / 加力战机涡扇 / 单轴涡喷）
  * 与 cruise_geometry.js 保持一致的接口约定：
- *   window.buildJetGeometry(id, { makeMat, lathe, cylinder })
- *   返回 { root, parts, meshes, shells, rotors, jet, shockRings, nozzleFlaps, abGlowMat }
+ *   window.buildJetGeometry(id, { makeMat, lathe, cylinder, buildPlume })
+ *   返回 { root, parts, meshes, shells, rotors, jet, nozzleFlaps, abGlowMat }
  */
-window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
+window.buildJetGeometry = function (id, { makeMat, lathe, cylinder, buildPlume }) {
   const T = window.THREE;
   const root = new T.Group();
   root.name = id;
@@ -12,17 +12,16 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
   const meshes = [];
   const shells = [];
   const rotors = [];
-  const shockRings = [];
   const nozzleFlaps = [];
   let abGlowMat = null;
 
-  const steel = () => makeMat(0x9fb8d4, { metalness: 0.72, roughness: 0.28 });
+  const steel = () => makeMat(0xb4c4d4, { metalness: 0.88, roughness: 0.28 });
   const titanium = () => makeMat(0x526478, { metalness: 0.78, roughness: 0.34 });
   const darkMetal = () => makeMat(0x2c3846, { metalness: 0.82, roughness: 0.38 });
-  const blueMetal = () => makeMat(0x3f7fb8, { metalness: 0.62, roughness: 0.32 });
-  const copper = () => makeMat(0xc97b49, { metalness: 0.65, roughness: 0.32 });
-  const combustorGlow = () => makeMat(0xff7733, { metalness: 0.35, roughness: 0.4, emissive: 0x7a2408, emissiveIntensity: 0.75 });
-  const casing = () => makeMat(0x8ec1ea, { metalness: 0.35, roughness: 0.25, transparent: true, opacity: 0.24, depthWrite: false });
+  const blueMetal = () => makeMat(0x78899b, { metalness: 0.90, roughness: 0.32 });
+  const copper = () => makeMat(0xa28169, { metalness: 0.78, roughness: 0.44 });
+  const combustorGlow = () => makeMat(0x986d50, { metalness: 0.75, roughness: 0.48, emissive: 0x672709, emissiveIntensity: 0.30 });
+  const casing = () => makeMat(0xa4b5c8, { metalness: 0.92, roughness: 0.29, transparent: true, opacity: 0.24, depthWrite: false });
   const transform = new T.Object3D();
 
   function section(key, name, desc, x, top, offset) {
@@ -62,57 +61,58 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     return spin;
   }
 
+  // Closed, cambered sections twist from the blade root to the swept tip.
+  function bladeGeometry(hub, tip, chord, sweep) {
+    const vertices = [], indices = [];
+    const sections = 8, outline = 16;
+    for (let row = 0; row <= sections; row++) {
+      const span = row / sections;
+      const twist = 0.72 - 0.65 * span;
+      const width = chord * (0.78 + 0.32 * Math.sin(Math.PI * span));
+      for (let j = 0; j < outline; j++) {
+        const angle = 2 * Math.PI * j / outline;
+        const u = (1 - Math.cos(angle)) / 2;
+        const x = width * (u - 0.5);
+        const z = width * (0.10 * Math.sin(Math.PI * u) + 0.065 * Math.sin(angle));
+        vertices.push(x * Math.cos(twist) - z * Math.sin(twist),
+          hub + (tip - hub) * span,
+          x * Math.sin(twist) + z * Math.cos(twist) + sweep * span * span);
+        if (row < sections) {
+          const a = row * outline + j, b = row * outline + (j + 1) % outline;
+          indices.push(a, b, a + outline, b, b + outline, a + outline);
+        }
+      }
+    }
+    for (let j = 1; j < outline - 1; j++) {
+      const tipStart = sections * outline;
+      indices.push(0, j + 1, j, tipStart, tipStart + j, tipStart + j + 1);
+    }
+    const geometry = new T.BufferGeometry();
+    geometry.setAttribute('position', new T.Float32BufferAttribute(vertices, 3));
+    geometry.setIndex(indices);
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+
+  function casingJoint(group, x, radius, count) {
+    ring(group, x, radius, 0.024, titanium(), true);
+    const bolts = new T.InstancedMesh(new T.CylinderGeometry(0.018, 0.018, 0.022, 6), steel(), count);
+    const pose = new T.Object3D();
+    for (let i = 0; i < count; i++) {
+      const angle = 2 * Math.PI * i / count;
+      pose.rotation.x = angle;
+      pose.position.set(0, (radius + 0.025) * Math.cos(angle), (radius + 0.025) * Math.sin(angle));
+      pose.updateMatrix();
+      bolts.setMatrixAt(i, pose.matrix);
+    }
+    add(group, bolts, x, true);
+  }
+
   function stageDisk(group, x, outerR, hubR, count, pitch, surface) {
-    const h = Math.max(0.08, outerR - hubR);
-    const blade = new T.BoxGeometry(0.055, h, 0.095);
-    blade.translate(0, hubR + h * 0.5, 0);
+    const blade = bladeGeometry(hubR, outerR, 0.14, (outerR - hubR) * 0.17);
     const rotor = bladedDisk(group, x, count, blade, pitch, surface);
     add(rotor, cylinder(hubR, hubR, 0.085, surface));
     return rotor;
-  }
-
-  function buildJetPlume(xStart, baseRadius, length, countShock) {
-    const plumeGroup = new T.Group();
-    plumeGroup.position.x = xStart;
-
-    const outerGeo = new T.ConeGeometry(baseRadius, length, 32, 1, true);
-    outerGeo.rotateZ(-Math.PI / 2);
-    outerGeo.translate(length * 0.5, 0, 0);
-    const outerMat = new T.MeshBasicMaterial({
-      color: 0xff8838, transparent: true, opacity: 0.32,
-      blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide
-    });
-    const outerCone = new T.Mesh(outerGeo, outerMat);
-    plumeGroup.add(outerCone);
-
-    const coreGeo = new T.ConeGeometry(baseRadius * 0.52, length * 0.72, 24, 1, true);
-    coreGeo.rotateZ(-Math.PI / 2);
-    coreGeo.translate(length * 0.36, 0, 0);
-    const coreMat = new T.MeshBasicMaterial({
-      color: 0xffe4a8, transparent: true, opacity: 0.42,
-      blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide
-    });
-    const coreCone = new T.Mesh(coreGeo, coreMat);
-    plumeGroup.add(coreCone);
-
-    for (let k = 0; k < countShock; k += 1) {
-      const frac = (k + 0.65) / (countShock + 0.6);
-      const r = baseRadius * (0.46 - 0.055 * k);
-      const dGeo = new T.OctahedronGeometry(Math.max(0.06, r), 1);
-      dGeo.scale(1.55, 0.68, 0.68);
-      const dMat = new T.MeshBasicMaterial({
-        color: 0xbfe6ff, transparent: true, opacity: 0.0,
-        blending: T.AdditiveBlending, depthWrite: false
-      });
-      const diamond = new T.Mesh(dGeo, dMat);
-      diamond.position.x = length * frac * 0.78;
-      plumeGroup.add(diamond);
-      shockRings.push(diamond);
-    }
-
-    plumeGroup.userData = { outerMat, coreMat, baseX: xStart };
-    root.add(plumeGroup);
-    return plumeGroup;
   }
 
   let jet = null;
@@ -121,13 +121,7 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     // ================= 1. 宽体超大涵道比涡扇（GE90-115B 级） =================
     // 超大直径 22 片宽弦后掠复材风扇 + 肥厚短舱 + 超宽外涵道
     const fan = section('fan', '超大宽弦风扇', '直径 3.25 m 级宽弦复材叶片（22 片），涵道比高达 9.0，绝大部分推力来自低速大流量的冷外涵气流。', -2.15, 1.80, -0.95);
-    const blade = new T.Shape();
-    blade.moveTo(-0.09, 0.38);
-    blade.quadraticCurveTo(-0.28, 0.95, -0.18, 1.56);
-    blade.quadraticCurveTo(-0.08, 1.66, 0.10, 1.60);
-    blade.quadraticCurveTo(0.28, 1.05, 0.15, 0.40);
-    blade.closePath();
-    const fanBladeGeo = new T.ExtrudeGeometry(blade, { depth: 0.05, bevelEnabled: true, bevelSize: 0.018, bevelThickness: 0.012, bevelSegments: 2, curveSegments: 10 });
+    const fanBladeGeo = bladeGeometry(0.38, 1.60, 0.43, 0.30);
     const fanRotor = bladedDisk(fan, -2.15, 22, fanBladeGeo, 0.44, darkMetal());
     add(fanRotor, lathe([[0, -0.58], [0.22, -0.40], [0.39, -0.05], [0.42, 0.25], [0, 0.25]], blueMetal()));
     rotors.push(fanRotor);
@@ -137,6 +131,9 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     ], casing()), 0, true);
     ring(fan, -2.82, 1.64, 0.045, steel(), true);
     ring(fan, 0.92, 1.46, 0.03, blueMetal(), true);
+
+    casingJoint(fan, -2.05, 1.8, 40);
+    casingJoint(fan, 0.35, 1.66, 36);
 
     const bypass = section('bypass', '宽外涵道与导向叶片', '涵道比约 9:1 的宽阔外涵通道，出口导向静叶（OGV）消除风扇气流旋流并将动压转为推力。', -0.75, 1.72, -0.40);
     // 外涵出口导向叶片
@@ -165,7 +162,7 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     const nozzle = section('nozzle', '核心尾喷管与尾锥', '核心燃气经收敛喷管排出，与外涵冷气流共同提供高达 ~510 kN 级起飞推力。', 3.25, 0.72, 1.25);
     add(nozzle, lathe([[0.74, 2.86], [0.62, 3.25], [0.48, 3.60]], darkMetal()), 0, true);
     add(nozzle, lathe([[0.30, 2.82], [0.22, 3.35], [0.02, 4.02]], titanium()));
-    jet = buildJetPlume(3.60, 0.44, 2.2, 2);
+    jet = buildPlume(nozzle, 3.60, 0.44, 2);
 
   } else if (id === 'fighter_turbofan') {
     // ================= 2. 加力低涵道比战斗机涡扇（F110-GE-129 级） =================
@@ -194,6 +191,8 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     const afterburner = section('afterburner', '加力燃烧室', '内外涵气流在此混合并二次喷油点火，燃气总温最高冲至 ~2280 K，推力瞬间跃升约 60–70% 但耗油率翻倍。', 1.75, 0.86, 0.55);
     add(afterburner, lathe([[0.72, 0.88], [0.72, 2.55]], casing()), 0, true);
     add(afterburner, lathe([[0.64, 0.92], [0.64, 2.50]], darkMetal()), 0, true);
+    casingJoint(afterburner, 0.90, 0.72, 20);
+    casingJoint(afterburner, 2.49, 0.72, 20);
     // 环形火焰稳定器（开加力时发光增强）
     abGlowMat = makeMat(0xff6b2b, { metalness: 0.35, roughness: 0.38, emissive: 0xff4400, emissiveIntensity: 0.25 });
     ring(afterburner, 1.25, 0.46, 0.045, abGlowMat);
@@ -210,7 +209,7 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
       const ang = (2 * Math.PI * i) / flapCount;
       const pivot = new T.Group();
       pivot.position.set(2.55, Math.cos(ang) * 0.67, Math.sin(ang) * 0.67);
-      pivot.rotation.x = -ang;
+      pivot.rotation.x = ang;
       const flapMesh = new T.Mesh(flapGeo, i % 2 === 0 ? darkMetal() : titanium());
       flapMesh.rotation.z = -0.18; // 默认收敛状态
       pivot.add(flapMesh);
@@ -218,7 +217,7 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
       meshes.push(flapMesh);
       nozzleFlaps.push(flapMesh);
     }
-    jet = buildJetPlume(3.38, 0.48, 3.2, 5);
+    jet = buildPlume(nozzle, 3.38, 0.48, 5);
 
   } else {
     // ================= 3. 单轴无外涵涡喷（GE J79 / NASA Glenn 级） =================
@@ -234,6 +233,9 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
       rotors.push(stageDisk(compressor, -2.22 + i * 0.21, 0.55 - i * 0.015, 0.24 + i * 0.008, 22, 0.52, steel()));
     }
     add(compressor, lathe([[0.60, -2.32], [0.56, -1.20], [0.50, -0.15]], casing()), 0, true);
+
+    casingJoint(compressor, -2.30, 0.60, 16);
+    casingJoint(compressor, -0.16, 0.50, 16);
 
     const combustor = section('combustor', '环管燃烧室', '沿周向布置多支火焰筒，把全部压缩空气加热至涡轮前温度 T4。', 0.45, 0.72, 0.15);
     for (let i = 0; i < 8; i += 1) {
@@ -257,8 +259,8 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     add(nozzle, lathe([[0.54, 1.90], [0.46, 2.55], [0.36, 3.05]], darkMetal()), 0, true);
     add(nozzle, lathe([[0.22, 1.88], [0.15, 2.45], [0.02, 3.02]], titanium()));
     ring(nozzle, 3.04, 0.36, 0.025, titanium(), true);
-    jet = buildJetPlume(3.05, 0.33, 2.6, 3);
+    jet = buildPlume(nozzle, 3.05, 0.33, 3);
   }
 
-  return { root, parts, meshes, shells, rotors, jet, shockRings, nozzleFlaps, abGlowMat };
+  return { root, parts, meshes, shells, rotors, jet, nozzleFlaps, abGlowMat };
 };

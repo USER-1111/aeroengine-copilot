@@ -397,8 +397,7 @@
   const modelMessages = new Map();
   const PROPELLER_VIEW = { theta: 2.06, phi: 1.21, r: 8.8, target: { x: -0.25, y: 0.02, z: 0 } };
   const JET_VIEW = { theta: 1.06, phi: 1.24, r: 8.4, target: { x: 0.35, y: -0.05, z: 0 } };
-  let jet;
-  let shockCells;
+  let referencePlume;
   let nacelleMesh = null;     // 短舱：不在 5 个部件组里，爆炸/剖切时要单独处理
   let faultT = 0;
   let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
@@ -1122,8 +1121,16 @@
     throatOutline('nozzle-current', NOZZLE_OUTER_RADIUS, 0x42c8ff, 0);
     noz.add(nozzleRings);
 
-    // 尾喷从出口延伸。作为尾喷管的子对象，爆炸视图下自动跟随部件。
-    const plumeGeometry = new THREE.ConeGeometry(0.25, 1, 36, 12, true).translate(0, 0.5, 0);
+    referencePlume = buildPlume(noz, ring2.position.x + 0.025, 0.25, 3);
+
+    engineRoot.position.y = 0.1;
+  }
+
+  function buildPlume(parent, x, radius, count) {
+    const group = new THREE.Group();
+    group.position.x = x;
+    parent.add(group);
+    const plumeGeometry = new THREE.ConeGeometry(radius, 1, 36, 32, true).translate(0, 0.5, 0);
     const plumePositions = plumeGeometry.attributes.position;
     const plumeColors = new Float32Array(plumePositions.count * 4);
     for (let i = 0; i < plumePositions.count; i++) {
@@ -1131,7 +1138,7 @@
       plumeColors.set([1, 1, 1, (1 - distance) ** 1.7], i * 4);
     }
     plumeGeometry.setAttribute('color', new THREE.BufferAttribute(plumeColors, 4));
-    jet = new THREE.Mesh(
+    const jet = new THREE.Mesh(
       plumeGeometry,
       new THREE.MeshBasicMaterial({
         color: 0x5fc8ff, vertexColors: true, transparent: true,
@@ -1139,12 +1146,18 @@
       })
     );
     jet.rotation.z = -Math.PI / 2;
-    jet.position.x = ring2.position.x + 0.025;
+    const phase = { value: 0 };
+    jet.material.onBeforeCompile = shader => {
+      shader.uniforms.plumePhase = phase;
+      shader.vertexShader = 'uniform float plumePhase;\n' + shader.vertexShader.replace(
+        '#include <color_vertex>',
+        '#include <color_vertex>\nvColor.a *= 0.78 + 0.22 * sin(18.0 * position.y - plumePhase);'
+      );
+    };
     jet.userData.fixedColor = true;
-    noz.add(jet);
+    group.add(jet);
 
-    shockCells = new THREE.Group();
-    shockCells.position.x = jet.position.x;
+    const shockCells = new THREE.Group();
     shockCells.visible = false;
     const cellProfile = [
       [0.77, -0.5], [0.72, -0.4], [0.60, -0.28], [0.39, -0.15], [0.24, -0.06],
@@ -1163,7 +1176,7 @@
       color, transparent: true, blending: THREE.AdditiveBlending,
       depthWrite: false, toneMapped: false
     });
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < count; i++) {
       const cell = new THREE.Mesh(cellGeometry, glowMaterial(0xff7853));
       cell.material.vertexColors = true;
       cell.material.side = THREE.DoubleSide;
@@ -1173,9 +1186,9 @@
       cell.add(rim);
       shockCells.add(cell);
     }
-    noz.add(shockCells);
+    group.add(shockCells);
+    return { group, jet, shockCells, phase, radius };
 
-    engineRoot.position.y = 0.1;
   }
 
   const PART_NARRATION_STORAGE_KEY = 'aero.part-narration.v3';
@@ -1309,7 +1322,7 @@
     $('pcName').textContent = part.name;
     $('pcFanCondition').hidden = true;
     const { inputs, result } = jetReadings;
-    const key = JSON.stringify([activeJet.profile.id, jetSelection, inputs]);
+    const key = JSON.stringify(['highlight-v1', activeJet.profile.id, jetSelection, inputs]);
     const cached = partNarrationCache.get(key);
     visiblePartNarrationKey = key;
     showPartNarration(cached || part.desc, cached ? 'AI 部件讲解 · 已缓存' : '本地部件说明', Boolean(cached));
@@ -1339,7 +1352,7 @@
     $('pcName').textContent = part.name;
     $('pcFanCondition').hidden = true;
     const { inputs, result } = cruiseReadings;
-    const key = JSON.stringify([activeCruise.profile.id, cruiseSelection, inputs]);
+    const key = JSON.stringify(['highlight-v1', activeCruise.profile.id, cruiseSelection, inputs]);
     const cached = partNarrationCache.get(key);
     visiblePartNarrationKey = key;
     showPartNarration(cached || part.desc, cached ? 'AI 巡航讲解 · 已缓存' : '本地部件说明', Boolean(cached));
@@ -1545,8 +1558,11 @@
     if (activeCruise) {
       const { geometry, profile } = activeCruise;
       const load = clamp(cruiseReadings.result.requiredShaftKw / profile.maxShaftKw, 0, 1);
+      window.AERO_FLOW?.update(dt, {
+        n1: 100 * load, explode: state.explode, diameterPct: cruiseReadings.inputs.diameterPct
+      });
       geometry.rotors.forEach((rotor, i) => {
-        if (!document.body.classList.contains('static')) rotor.rotation.x += load * (i === 0 ? 3.1 : 5.2) * dt;
+        if (!document.body.classList.contains('static')) rotor.rotation.x += load * (i === 0 || profile.id === 'electric' ? 3.1 : 5.2) * dt;
       });
       Object.values(geometry.parts).forEach(part => { part.group.position.x = part.offset * state.explode * 1.6; });
       updateLabels();
@@ -1555,6 +1571,7 @@
     if (activeJet && jetReadings) {
       const { geometry } = activeJet;
       const { inputs, result } = jetReadings;
+      window.AERO_FLOW?.update(dt, { ...inputs, explode: state.explode }, result);
       const spin = (inputs.n1 / 100) * 2.8;
       if (!document.body.classList.contains('static')) {
         geometry.rotors.forEach((rotor, i) => {
@@ -1572,28 +1589,9 @@
         const flapAngle = -0.20 + ab * 0.24; // 干推收敛，开加力扩张
         geometry.nozzleFlaps.forEach((flap) => { flap.rotation.z = flapAngle; });
       }
-      if (geometry.jet) {
-        const explodeFade = Math.max(0, 1 - state.explode * 1.8);
-        const nozzlePart = geometry.parts.nozzle;
-        const nozzleShift = nozzlePart ? nozzlePart.offset * state.explode * 1.6 : 0;
-        geometry.jet.position.x = geometry.jet.userData.baseX + nozzleShift;
-        const thrustScale = clamp((inputs.n1 - 18) / 82, 0.08, 1.0);
-        const lenScale = 0.45 + thrustScale * 0.72 + ab * 0.85;
-        const radScale = 0.72 + thrustScale * 0.28 + ab * 0.26;
-        geometry.jet.scale.set(lenScale, radScale, radScale);
-        geometry.jet.visible = explodeFade > 0.02;
-        const { outerMat, coreMat } = geometry.jet.userData;
-        outerMat.color.setHex(ab > 0.1 ? 0xff7728 : 0xff9244);
-        coreMat.color.setHex(ab > 0.25 ? 0xcbe8ff : 0xffe4a8);
-        outerMat.opacity = (0.18 + thrustScale * 0.24 + ab * 0.30) * explodeFade;
-        coreMat.opacity = (0.24 + thrustScale * 0.26 + ab * 0.36) * explodeFade;
-
-        const shockVis = clamp((result.nozzleMach - 1.05) / 0.8 + ab * 0.75, 0, 1) * explodeFade;
-        geometry.shockRings.forEach((diamond, idx) => {
-          diamond.material.opacity = shockVis * (0.62 - idx * 0.08);
-          diamond.material.color.setHex(ab > 0.2 ? 0xd2ecff : 0xffd7a0);
-        });
-      }
+      const power = clamp((inputs.n1 - 18) / 82, 0, 1);
+      const pressure = clamp((result.nozzleMach - 1) / 0.8 + ab * 0.75, 0, 1);
+      updatePlume(geometry.jet, dt, result.exhaustTempC, power, pressure, ab);
       updateLabels();
       return;
     }
@@ -1620,7 +1618,7 @@
       }
     });
 
-    updateExhaust(r);
+    updateExhaust(r, dt);
 
     // 鸟击抖动 + 风扇泛红
     faultT += dt;
@@ -1655,28 +1653,36 @@
     updateLabels();
   }
 
-  function updateExhaust(result) {
+  function updateExhaust(result, dt) {
+    const enabled = nozzleAreaPercent === null && $('flowOn').checked;
+    const npr = enabled
+      ? result.nozzlePressureRatio ?? solve(true, state.fanD, 'cycle').nozzlePressureRatio
+      : 1;
+    updatePlume(referencePlume, dt, result.egt, clamp(result.F / 112, 0, 1),
+      clamp((npr - 1.85) / 2.25, 0, 1), 0, enabled);
+    $('shockLegend').hidden = !(referencePlume.group.visible && referencePlume.shockCells.visible);
+  }
+
+  function updatePlume(plume, dt, temperature, thrustEffect, pressureEffect, afterburner, enabled = $('flowOn').checked) {
+    const { group, jet, phase, shockCells } = plume;
     const fade = Math.max(0, 1 - state.explode * 1.6);
-    jet.visible = nozzleAreaPercent === null && $('flowOn').checked && fade > 0.01;
-    let pressureEffect = 0;
-    if (jet.visible) {
-      // 代理模型未拟合总压，使用同工况的 0D 循环值驱动示意效果。
-      const npr = result.nozzlePressureRatio ?? solve(true, state.fanD, 'cycle').nozzlePressureRatio;
-      pressureEffect = clamp((npr - 1.85) / 2.25, 0, 1);
+    group.visible = enabled && fade > 0.01;
+    if (!group.visible) return;
+    if (!document.body.classList.contains('static')) {
+      phase.value = (phase.value + dt * (5 + 12 * thrustEffect + 6 * afterburner)) % (2 * Math.PI);
     }
-    const thrustEffect = clamp(result.F / 112, 0, 1);
     const intensity = pressureEffect * thrustEffect * fade;
     shockCells.visible = intensity > 0.025;
-    $('shockLegend').hidden = !shockCells.visible;
-    if (!jet.visible) return;
 
     const spacing = 0.27 + 0.20 * pressureEffect;
-    jet.scale.y = 0.35 + 0.53 * thrustEffect + spacing * pressureEffect * 1.5;
+    group.scale.setScalar(plume.radius / 0.25);
+    jet.scale.set(0.25 / plume.radius, 0.35 + 0.53 * thrustEffect + spacing * pressureEffect * 1.5 + afterburner * 0.6, 0.25 / plume.radius);
     jet.material.opacity = (0.07 + 0.15 * thrustEffect) * fade;
-    const heat = clamp((result.egt - 520) / 360, 0, 1);
+    const heat = clamp((temperature - 520) / 360, 0, 1);
     _tempOut.setHex(0xff7a2f);
     jet.material.color.setHex(0x5fc8ff).lerp(_tempOut, heat);
 
+    jet.material.color.lerp(_tempOut.setHex(0xcbe8ff), afterburner * 0.8);
     if (!shockCells.visible) return;
     shockCells.children.forEach((cell, index) => {
       const brightness = Math.max(0, intensity - index * 0.11) * (1 - index * 0.19);
@@ -1684,7 +1690,7 @@
       cell.position.x = spacing * (index + 0.52);
       cell.scale.set(spacing, radius, radius);
       cell.material.opacity = 0.36 * brightness;
-      cell.children[0].material.opacity = 0.72 * brightness;
+      cell.children[0].material.opacity = 0.72 * brightness * (0.85 + 0.15 * Math.sin(phase.value - index));
       cell.visible = brightness > 0.025;
     });
   }
@@ -2025,7 +2031,7 @@
     }
     if (jetProfile && !jetGeometries.has(id)) {
       const uncutMaterial = (color, options) => makeMat(color, { ...options, clippingPlanes: [] });
-      const geometry = window.buildJetGeometry(id, { makeMat: uncutMaterial, lathe, cylinder });
+      const geometry = window.buildJetGeometry(id, { makeMat: uncutMaterial, lathe, cylinder, buildPlume });
       scene.add(geometry.root);
       jetGeometries.set(id, geometry);
     }
@@ -2084,7 +2090,10 @@
         ? '问当前构型特点、涵道比、加力或巡航推力差异…'
         : '问一句，发动机就动给你看…';
     messages.replaceChildren(...(modelMessages.get(id) || []));
-    window.AERO_FLOW?.setEnabled(!customProfile && $('flowOn').checked);
+    window.AERO_FLOW?.dispose();
+    const flowParent = activeCruise?.geometry.root || activeJet?.geometry.root || scene;
+    window.AERO_FLOW?.init(flowParent, null, { modelId: id, clipPlane: customProfile ? null : clipPlane });
+    window.AERO_FLOW?.setEnabled($('flowOn').checked);
     window.AERO_SOUND?.setModelMuted?.(Boolean(customProfile));
     updateDuctExperiment();
     updateShellVisibility($('shellOn').checked);

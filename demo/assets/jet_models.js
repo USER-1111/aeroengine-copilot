@@ -271,6 +271,7 @@
       F,
       egt,
       exhaustTempC,
+      stations: { t3C: T03 - 273.15, t4C: T04 - 273.15, t5C: egt },
       sfc,
       opr,
       bpr: bprEff,
