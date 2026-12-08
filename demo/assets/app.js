@@ -1122,8 +1122,8 @@
     throatOutline('nozzle-current', NOZZLE_OUTER_RADIUS, 0x42c8ff, 0);
     noz.add(nozzleRings);
 
-    // 尾喷从出口延伸。作为尾喷管的子对象，爆炸视图下自动跟随部件。
-    const plumeGeometry = new THREE.ConeGeometry(0.25, 1, 36, 12, true).translate(0, 0.5, 0);
+    // 尾喷从出口延伸（底面半径与尾喷管出口环 0.31 一致）。作为尾喷管的子对象，爆炸视图下自动跟随部件。
+    const plumeGeometry = new THREE.ConeGeometry(0.31, 1, 36, 12, true).translate(0, 0.5, 0);
     const plumePositions = plumeGeometry.attributes.position;
     const plumeColors = new Float32Array(plumePositions.count * 4);
     for (let i = 0; i < plumePositions.count; i++) {
@@ -1139,7 +1139,7 @@
       })
     );
     jet.rotation.z = -Math.PI / 2;
-    jet.position.x = ring2.position.x + 0.025;
+    jet.position.x = ring2.position.x;
     jet.userData.fixedColor = true;
     noz.add(jet);
 
@@ -1565,33 +1565,47 @@
 
       // 战斗机加力火焰稳定器发光 + 可调鱼鳞片喷管开合
       const ab = result.abActive || 0;
+      const flapAngle = -0.20 + ab * 0.24; // 干推收敛，开加力扩张
       if (geometry.abGlowMat && jetSelection !== 'afterburner') {
-        geometry.abGlowMat.emissiveIntensity = 0.22 + ab * 1.85;
+        geometry.abGlowMat.emissiveIntensity = 0.22 + ab * 1.45;
       }
       if (geometry.nozzleFlaps && geometry.nozzleFlaps.length) {
-        const flapAngle = -0.20 + ab * 0.24; // 干推收敛，开加力扩张
         geometry.nozzleFlaps.forEach((flap) => { flap.rotation.z = flapAngle; });
       }
       if (geometry.jet) {
-        const explodeFade = Math.max(0, 1 - state.explode * 1.8);
+        const explodeFade = Math.max(0, 1 - state.explode * 1.6);
         const nozzlePart = geometry.parts.nozzle;
         const nozzleShift = nozzlePart ? nozzlePart.offset * state.explode * 1.6 : 0;
-        geometry.jet.position.x = geometry.jet.userData.baseX + nozzleShift;
-        const thrustScale = clamp((inputs.n1 - 18) / 82, 0.08, 1.0);
-        const lenScale = 0.45 + thrustScale * 0.72 + ab * 0.85;
-        const radScale = 0.72 + thrustScale * 0.28 + ab * 0.26;
-        geometry.jet.scale.set(lenScale, radScale, radScale);
-        geometry.jet.visible = explodeFade > 0.02;
-        const { outerMat, coreMat } = geometry.jet.userData;
-        outerMat.color.setHex(ab > 0.1 ? 0xff7728 : 0xff9244);
-        coreMat.color.setHex(ab > 0.25 ? 0xcbe8ff : 0xffe4a8);
-        outerMat.opacity = (0.18 + thrustScale * 0.24 + ab * 0.30) * explodeFade;
-        coreMat.opacity = (0.24 + thrustScale * 0.26 + ab * 0.36) * explodeFade;
+        const { plumeMesh, plumeMat, baseX, baseRadius, baseLength, dynamicRadius } = geometry.jet.userData;
 
-        const shockVis = clamp((result.nozzleMach - 1.05) / 0.8 + ab * 0.75, 0, 1) * explodeFade;
-        geometry.shockRings.forEach((diamond, idx) => {
-          diamond.material.opacity = shockVis * (0.62 - idx * 0.08);
-          diamond.material.color.setHex(ab > 0.2 ? 0xd2ecff : 0xffd7a0);
+        // 喷焰根部直径严格对齐当前尾喷管出口直径（战斗机随鱼鳞片开合实时贴合）
+        const exitRadius = dynamicRadius ? (0.67 + 0.86 * Math.sin(flapAngle)) : baseRadius;
+        const exitX = dynamicRadius ? (2.55 + 0.86 * Math.cos(flapAngle)) : baseX;
+        geometry.jet.position.x = exitX + nozzleShift;
+        geometry.jet.visible = explodeFade > 0.01;
+
+        const thrustEffect = clamp((inputs.n1 - 20) / 80, 0.08, 1.0);
+        const shockEffect = clamp((result.nozzleMach - 1.15) / 0.9 + ab * 0.65, 0, 1);
+        const plumeLen = baseLength * (0.48 + 0.62 * thrustEffect + 0.45 * ab);
+        const radScale = dynamicRadius ? exitRadius : 1.0;
+        plumeMesh.scale.set(radScale, plumeLen, radScale);
+
+        // 统一 1 号模型克制半透明风格与暖橙 → 炽红热色带，不再过曝发白
+        plumeMat.opacity = (0.07 + 0.15 * thrustEffect + 0.09 * ab) * explodeFade;
+        const heat = clamp(((result.exhaustTempC || result.egt) - 420) / 340 + ab * 0.35, 0.25, 1);
+        _tempOut.setHex(0xff3514);
+        plumeMat.color.setHex(0xff9248).lerp(_tempOut, heat);
+
+        const intensity = shockEffect * thrustEffect * explodeFade;
+        const spacing = (0.28 + 0.20 * shockEffect) * (exitRadius / 0.31);
+        geometry.shockRings.forEach((cell, idx) => {
+          const brightness = Math.max(0, intensity - idx * 0.11) * (1 - idx * 0.19);
+          const cellR = exitRadius * (0.64 + 0.16 * shockEffect) * (1 - idx * 0.11);
+          cell.position.x = spacing * (idx + 0.52);
+          cell.scale.set(spacing, cellR, cellR);
+          cell.material.opacity = 0.32 * brightness;
+          if (cell.children[0]) cell.children[0].material.opacity = 0.64 * brightness;
+          cell.visible = brightness > 0.025;
         });
       }
       updateLabels();
@@ -1671,11 +1685,11 @@
     if (!jet.visible) return;
 
     const spacing = 0.27 + 0.20 * pressureEffect;
-    jet.scale.y = 0.35 + 0.53 * thrustEffect + spacing * pressureEffect * 1.5;
+    jet.scale.y = 0.62 + 0.88 * thrustEffect + spacing * pressureEffect * 1.6;
     jet.material.opacity = (0.07 + 0.15 * thrustEffect) * fade;
-    const heat = clamp((result.egt - 520) / 360, 0, 1);
-    _tempOut.setHex(0xff7a2f);
-    jet.material.color.setHex(0x5fc8ff).lerp(_tempOut, heat);
+    const heat = clamp((result.egt - 420) / 340, 0.25, 1);
+    _tempOut.setHex(0xff3514);
+    jet.material.color.setHex(0xff9248).lerp(_tempOut, heat);
 
     if (!shockCells.visible) return;
     shockCells.children.forEach((cell, index) => {

@@ -71,46 +71,66 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     return rotor;
   }
 
-  function buildJetPlume(xStart, baseRadius, length, countShock) {
+  function buildJetPlume(xStart, baseRadius, baseLength, countShock, opts = {}) {
     const plumeGroup = new T.Group();
     plumeGroup.position.x = xStart;
 
-    const outerGeo = new T.ConeGeometry(baseRadius, length, 32, 1, true);
-    outerGeo.rotateZ(-Math.PI / 2);
-    outerGeo.translate(length * 0.5, 0, 0);
-    const outerMat = new T.MeshBasicMaterial({
-      color: 0xff8838, transparent: true, opacity: 0.32,
+    // 统一采用与 1 号涡扇模型相同的顶点透明渐变锥体风格（出口最清晰、尾端自然淡出）
+    const coneGeo = new T.ConeGeometry(baseRadius, 1, 36, 12, true).translate(0, 0.5, 0);
+    const pos = coneGeo.attributes.position;
+    const cols = new Float32Array(pos.count * 4);
+    for (let i = 0; i < pos.count; i += 1) {
+      const dist = Math.max(0, Math.min(1, pos.getY(i)));
+      cols.set([1, 1, 1, Math.pow(1 - dist, 1.7)], i * 4);
+    }
+    coneGeo.setAttribute('color', new T.BufferAttribute(cols, 4));
+    const plumeMat = new T.MeshBasicMaterial({
+      color: 0xff5a24, vertexColors: true, transparent: true, opacity: 0.14,
       blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide
     });
-    const outerCone = new T.Mesh(outerGeo, outerMat);
-    plumeGroup.add(outerCone);
+    const plumeMesh = new T.Mesh(coneGeo, plumeMat);
+    plumeMesh.rotation.z = -Math.PI / 2;
+    plumeGroup.add(plumeMesh);
 
-    const coreGeo = new T.ConeGeometry(baseRadius * 0.52, length * 0.72, 24, 1, true);
-    coreGeo.rotateZ(-Math.PI / 2);
-    coreGeo.translate(length * 0.36, 0, 0);
-    const coreMat = new T.MeshBasicMaterial({
-      color: 0xffe4a8, transparent: true, opacity: 0.42,
-      blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide
-    });
-    const coreCone = new T.Mesh(coreGeo, coreMat);
-    plumeGroup.add(coreCone);
+    // 统一采用与 1 号模型相同的柔和车削激波胞（替代过亮的八面体）
+    const cellProfile = [
+      [0.77, -0.5], [0.72, -0.4], [0.60, -0.28], [0.39, -0.15], [0.24, -0.06],
+      [0.22, 0], [0.27, 0.07], [0.42, 0.17], [0.57, 0.29], [0.65, 0.4], [0.67, 0.5]
+    ].map(([r, x]) => new T.Vector2(r, x));
+    const cellGeo = new T.LatheGeometry(cellProfile, 36).rotateZ(-Math.PI / 2);
+    const cPos = cellGeo.attributes.position;
+    const cCols = new Float32Array(cPos.count * 4);
+    for (let i = 0; i < cPos.count; i += 1) {
+      const edgeFade = 1 - 2 * Math.abs(cPos.getX(i));
+      cCols.set([1, 1, 1, Math.max(0, edgeFade)], i * 4);
+    }
+    cellGeo.setAttribute('color', new T.BufferAttribute(cCols, 4));
+    const rimGeo = new T.TorusGeometry(0.28, 0.036, 10, 36).rotateY(Math.PI / 2);
 
     for (let k = 0; k < countShock; k += 1) {
-      const frac = (k + 0.65) / (countShock + 0.6);
-      const r = baseRadius * (0.46 - 0.055 * k);
-      const dGeo = new T.OctahedronGeometry(Math.max(0.06, r), 1);
-      dGeo.scale(1.55, 0.68, 0.68);
-      const dMat = new T.MeshBasicMaterial({
-        color: 0xbfe6ff, transparent: true, opacity: 0.0,
-        blending: T.AdditiveBlending, depthWrite: false
+      const cellMat = new T.MeshBasicMaterial({
+        color: 0xff6e3a, vertexColors: true, transparent: true, opacity: 0,
+        blending: T.AdditiveBlending, depthWrite: false, side: T.DoubleSide, toneMapped: false
       });
-      const diamond = new T.Mesh(dGeo, dMat);
-      diamond.position.x = length * frac * 0.78;
-      plumeGroup.add(diamond);
-      shockRings.push(diamond);
+      const cell = new T.Mesh(cellGeo, cellMat);
+      const rimMat = new T.MeshBasicMaterial({
+        color: 0xff8a4c, transparent: true, opacity: 0,
+        blending: T.AdditiveBlending, depthWrite: false, toneMapped: false
+      });
+      cell.add(new T.Mesh(rimGeo, rimMat));
+      cell.visible = false;
+      plumeGroup.add(cell);
+      shockRings.push(cell);
     }
 
-    plumeGroup.userData = { outerMat, coreMat, baseX: xStart };
+    plumeGroup.userData = {
+      plumeMesh,
+      plumeMat,
+      baseX: xStart,
+      baseRadius,
+      baseLength,
+      dynamicRadius: Boolean(opts.dynamicRadius)
+    };
     root.add(plumeGroup);
     return plumeGroup;
   }
@@ -165,7 +185,7 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     const nozzle = section('nozzle', '核心尾喷管与尾锥', '核心燃气经收敛喷管排出，与外涵冷气流共同提供高达 ~510 kN 级起飞推力。', 3.25, 0.72, 1.25);
     add(nozzle, lathe([[0.74, 2.86], [0.62, 3.25], [0.48, 3.60]], darkMetal()), 0, true);
     add(nozzle, lathe([[0.30, 2.82], [0.22, 3.35], [0.02, 4.02]], titanium()));
-    jet = buildJetPlume(3.60, 0.44, 2.2, 2);
+    jet = buildJetPlume(3.60, 0.48, 2.0, 2);
 
   } else if (id === 'fighter_turbofan') {
     // ================= 2. 加力低涵道比战斗机涡扇（F110-GE-129 级） =================
@@ -218,7 +238,7 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
       meshes.push(flapMesh);
       nozzleFlaps.push(flapMesh);
     }
-    jet = buildJetPlume(3.38, 0.48, 3.2, 5);
+    jet = buildJetPlume(3.39, 1.0, 2.4, 5, { dynamicRadius: true });
 
   } else {
     // ================= 3. 单轴无外涵涡喷（GE J79 / NASA Glenn 级） =================
@@ -257,7 +277,7 @@ window.buildJetGeometry = function (id, { makeMat, lathe, cylinder }) {
     add(nozzle, lathe([[0.54, 1.90], [0.46, 2.55], [0.36, 3.05]], darkMetal()), 0, true);
     add(nozzle, lathe([[0.22, 1.88], [0.15, 2.45], [0.02, 3.02]], titanium()));
     ring(nozzle, 3.04, 0.36, 0.025, titanium(), true);
-    jet = buildJetPlume(3.05, 0.33, 2.6, 3);
+    jet = buildJetPlume(3.05, 0.36, 2.0, 3);
   }
 
   return { root, parts, meshes, shells, rotors, jet, shockRings, nozzleFlaps, abGlowMat };
