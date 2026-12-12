@@ -403,6 +403,9 @@
   let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
   let orbit = { theta: 1.08, phi: 1.22, r: 6.9, target: { x: 0.18, y: -0.10, z: 0 } };
   let autoSpin = 0;
+  let cameraMode = 'orbit';    // 'orbit' = 默认绕轨展示，'free' = 第一人称自由漫游
+  const freeCam = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+  const moveKeys = new Set();
 
   // ============================================================
   // 2.5 相机预设、爆炸视图、相机补间（B：分步讲解用）
@@ -441,6 +444,7 @@
 
   function flyTo(preset, ms = 900) {
     if (!preset) return;
+    if (cameraMode === 'free') setCameraMode('orbit');
     camTween.from = {
       theta: orbit.theta, phi: orbit.phi, r: orbit.r,
       target: { x: orbit.target.x, y: orbit.target.y, z: orbit.target.z }
@@ -543,9 +547,64 @@
   let idleTimer = null;
   const IDLE_MS = 8000;          // 松手后多久自动回全景
 
-  // 三条例外：讲解中 / 部件卡打开 / 补间进行中 都不许自动归位
+  function syncFreeFromOrbit() {
+    const cp = Math.cos(orbit.phi), sp = Math.sin(orbit.phi);
+    const ct = Math.cos(orbit.theta), st = Math.sin(orbit.theta);
+    freeCam.x = orbit.target.x + orbit.r * sp * ct;
+    freeCam.y = orbit.target.y + orbit.r * cp;
+    freeCam.z = orbit.target.z + orbit.r * sp * st;
+    freeCam.pitch = clamp(Math.asin(clamp(-cp, -1, 1)), -1.42, 1.42);
+    freeCam.yaw = Math.atan2(-sp * st, -sp * ct);
+  }
+
+  function syncOrbitFromFree() {
+    const cp = Math.cos(freeCam.pitch), sp = Math.sin(freeCam.pitch);
+    const cy = Math.cos(freeCam.yaw), sy = Math.sin(freeCam.yaw);
+    const fx = cp * cy, fy = sp, fz = cp * sy;
+    const dist = clamp(Math.hypot(freeCam.x, freeCam.y, freeCam.z), 3.4, 12);
+    orbit.r = dist;
+    orbit.target.x = freeCam.x + fx * dist;
+    orbit.target.y = freeCam.y + fy * dist;
+    orbit.target.z = freeCam.z + fz * dist;
+    orbit.phi = clamp(Math.acos(clamp(-fy, -1, 1)), 0.35, 2.3);
+    orbit.theta = Math.atan2(-fz, -fx);
+  }
+
+  function setCameraMode(mode) {
+    const next = mode === 'free' ? 'free' : 'orbit';
+    if (next === cameraMode) return cameraMode;
+    moveKeys.clear();
+    camTween.active = false;
+    autoSpin = 0;
+    if (next === 'free') {
+      syncFreeFromOrbit();
+    } else {
+      syncOrbitFromFree();
+    }
+    cameraMode = next;
+    const btn = $('camMode');
+    if (btn) {
+      const isFree = cameraMode === 'free';
+      btn.classList.toggle('on', isFree);
+      btn.setAttribute('aria-pressed', String(isFree));
+      btn.textContent = isFree ? '✈ 漫游' : '◎ 绕轨';
+      btn.title = isFree
+        ? '当前：第一人称转向模式（拖动转向 · WASD/空格/左Shift 移动 · R 归位）'
+        : '当前：绕轨旋转模式（拖动绕转 · WASD/空格/左Shift 平移 · 点击切换第一人称转向）';
+    }
+    const hint = $('camHint');
+    if (hint) {
+      hint.textContent = cameraMode === 'free'
+        ? '拖动转向 · WASD/空格/左Shift 漫游 · 滚轮前后 · R 归位'
+        : '拖拽旋转 · 滚轮缩放 · WASD/空格/左Shift 平移 · R 归位';
+    }
+    if (cameraMode === 'orbit') pokeIdle();
+    return cameraMode;
+  }
+
+  // 四条例外：漫游模式 / 讲解中 / 部件卡打开 / 补间进行中 都不许自动归位
   function canAutoHome() {
-    if (dragging || camTween.active) return false;
+    if (cameraMode === 'free' || dragging || camTween.active) return false;
     if (window.TEACH_UI && typeof window.TEACH_UI.current === 'function' && window.TEACH_UI.current()) return false;
     const card = $('partCard');
     if (card && !card.hidden) return false;
@@ -555,7 +614,18 @@
   function resetView(ms = 700) {
     clearHighlight();
     state.selected = null;
-    flyTo(activeCruise ? PROPELLER_VIEW : activeJet ? JET_VIEW : CAM_PRESETS.overview, ms);
+    const preset = activeCruise ? PROPELLER_VIEW : activeJet ? JET_VIEW : CAM_PRESETS.overview;
+    if (cameraMode === 'free') {
+      orbit.theta = preset.theta;
+      orbit.phi = preset.phi;
+      orbit.r = preset.r;
+      orbit.target.x = preset.target.x;
+      orbit.target.y = preset.target.y;
+      orbit.target.z = preset.target.z;
+      syncFreeFromOrbit();
+      return { ok: true };
+    }
+    flyTo(preset, ms);
     return { ok: true };
   }
 
@@ -1502,16 +1572,30 @@
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       lastX = e.clientX; lastY = e.clientY;
       dragMoved += Math.abs(dx) + Math.abs(dy);
-      orbit.theta = wrapPi(orbit.theta - dx * 0.006);   // 折回 ±π，避免转多圈后角度无限累加
-      orbit.phi = clamp(orbit.phi - dy * 0.005, 0.35, 2.3);
-      autoSpin = 0;
+      if (cameraMode === 'free') {
+        freeCam.yaw = wrapPi(freeCam.yaw + dx * 0.0045);
+        freeCam.pitch = clamp(freeCam.pitch - dy * 0.0045, -1.42, 1.42);
+      } else {
+        orbit.theta = wrapPi(orbit.theta - dx * 0.006);   // 折回 ±π，避免转多圈后角度无限累加
+        orbit.phi = clamp(orbit.phi - dy * 0.005, 0.35, 2.3);
+        autoSpin = 0;
+      }
     });
     dom.addEventListener('pointerup', () => { dragging = false; pokeIdle(); });
     dom.addEventListener('pointercancel', () => { dragging = false; pokeIdle(); });
     dom.addEventListener('wheel', (e) => {
       e.preventDefault();
-      orbit.r = clamp(orbit.r + e.deltaY * 0.006, 3.4, 18);
-      pokeIdle();
+      if (cameraMode === 'free') {
+        const step = -e.deltaY * 0.006;
+        const cp = Math.cos(freeCam.pitch), sp = Math.sin(freeCam.pitch);
+        const cy = Math.cos(freeCam.yaw), sy = Math.sin(freeCam.yaw);
+        freeCam.x = clamp(freeCam.x + cp * cy * step, -14, 14);
+        freeCam.y = clamp(freeCam.y + sp * step, -6, 8);
+        freeCam.z = clamp(freeCam.z + cp * sy * step, -14, 14);
+      } else {
+        orbit.r = clamp(orbit.r + e.deltaY * 0.006, 3.4, 18);
+        pokeIdle();
+      }
     }, { passive: false });
   }
 
@@ -1703,20 +1787,52 @@
 
     update3D(dt);
 
-    if (!dragging && !camTween.active) {
-      autoSpin += dt;
-      if (autoSpin > 3) orbit.theta = wrapPi(orbit.theta + dt * 0.05);
+    if (cameraMode === 'free') {
+      const cp = Math.cos(freeCam.pitch), sp = Math.sin(freeCam.pitch);
+      const cy = Math.cos(freeCam.yaw), sy = Math.sin(freeCam.yaw);
+      const fx = cp * cy, fy = sp, fz = cp * sy;
+      const rx = -sy, rz = cy;
+      if (moveKeys.size) {
+        const moveSpeed = 3.2 * dt;
+        const upDown = (moveKeys.has('Space') ? 1 : 0) - (moveKeys.has('ShiftLeft') ? 1 : 0);
+        const leftRight = (moveKeys.has('KeyD') ? 1 : 0) - (moveKeys.has('KeyA') ? 1 : 0);
+        const fwdBack = (moveKeys.has('KeyW') ? 1 : 0) - (moveKeys.has('KeyS') ? 1 : 0);
+        freeCam.x = clamp(freeCam.x + (rx * leftRight + fx * fwdBack) * moveSpeed, -14, 14);
+        freeCam.y = clamp(freeCam.y + (upDown + fy * fwdBack) * moveSpeed, -6, 8);
+        freeCam.z = clamp(freeCam.z + (rz * leftRight + fz * fwdBack) * moveSpeed, -14, 14);
+      }
+      camera.position.set(freeCam.x, freeCam.y, freeCam.z);
+      camera.lookAt(freeCam.x + fx, freeCam.y + fy, freeCam.z + fz);
+    } else {
+      if (moveKeys.size) {
+        camTween.active = false;
+        autoSpin = 0;
+        const moveSpeed = Math.max(1.8, orbit.r * 0.45) * dt;
+        const spM = Math.sin(orbit.phi), cpM = Math.cos(orbit.phi);
+        const ctM = Math.cos(orbit.theta), stM = Math.sin(orbit.theta);
+        const rx = stM, rz = -ctM;
+        const fx = -spM * ctM, fy = -cpM, fz = -spM * stM;
+        const upDown = (moveKeys.has('Space') ? 1 : 0) - (moveKeys.has('ShiftLeft') ? 1 : 0);
+        const leftRight = (moveKeys.has('KeyD') ? 1 : 0) - (moveKeys.has('KeyA') ? 1 : 0);
+        const fwdBack = (moveKeys.has('KeyW') ? 1 : 0) - (moveKeys.has('KeyS') ? 1 : 0);
+        orbit.target.x = clamp(orbit.target.x + (rx * leftRight + fx * fwdBack) * moveSpeed, -8, 8);
+        orbit.target.y = clamp(orbit.target.y + (upDown + fy * fwdBack) * moveSpeed, -4, 4);
+        orbit.target.z = clamp(orbit.target.z + (rz * leftRight + fz * fwdBack) * moveSpeed, -8, 8);
+      } else if (!dragging && !camTween.active) {
+        autoSpin += dt;
+        if (autoSpin > 3) orbit.theta = wrapPi(orbit.theta + dt * 0.05);
+      }
+
+      applyCamTween(dt);
+
+      const cp = Math.cos(orbit.phi), sp = Math.sin(orbit.phi);
+      camera.position.set(
+        orbit.target.x + orbit.r * sp * Math.cos(orbit.theta),
+        orbit.target.y + orbit.r * cp,
+        orbit.target.z + orbit.r * sp * Math.sin(orbit.theta)
+      );
+      camera.lookAt(orbit.target.x, orbit.target.y, orbit.target.z);
     }
-
-    applyCamTween(dt);
-
-    const cp = Math.cos(orbit.phi), sp = Math.sin(orbit.phi);
-    camera.position.set(
-      orbit.target.x + orbit.r * sp * Math.cos(orbit.theta),
-      orbit.target.y + orbit.r * cp,
-      orbit.target.z + orbit.r * sp * Math.sin(orbit.theta)
-    );
-    camera.lookAt(orbit.target.x, orbit.target.y, orbit.target.z);
     renderer.render(scene, camera);
   }
 
@@ -2671,15 +2787,38 @@
     const btn = $('camHome');
     if (btn) btn.addEventListener('click', () => resetView(700));
 
+    const modeBtn = $('camMode');
+    if (modeBtn) {
+      modeBtn.addEventListener('click', () => {
+        setCameraMode(cameraMode === 'free' ? 'orbit' : 'free');
+      });
+    }
+
     const vp = $('viewport');
     if (vp) vp.addEventListener('dblclick', () => resetView(700));
 
+    const isTypingTarget = (el) => {
+      if (!el) return false;
+      const tag = (el.tagName || '').toLowerCase();
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(el.isContentEditable);
+    };
+    const MOVE_CODES = new Set(['KeyW', 'KeyS', 'KeyA', 'KeyD', 'Space', 'ShiftLeft']);
+
     document.addEventListener('keydown', (e) => {
-      if (e.key !== 'r' && e.key !== 'R') return;
-      const tag = ((e.target && e.target.tagName) || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea') return;    // 别抢输入框里的 r
-      resetView(700);
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTypingTarget(e.target) || document.querySelector('dialog[open]')) return;
+      if (e.code === 'KeyR') {
+        moveKeys.clear();
+        resetView(700);
+      } else if (MOVE_CODES.has(e.code)) {
+        if (e.code === 'Space') e.preventDefault();
+        moveKeys.add(e.code);
+      }
     });
+    document.addEventListener('keyup', (e) => {
+      if (moveKeys.delete(e.code) && !moveKeys.size) pokeIdle();
+    });
+    window.addEventListener('blur', () => { moveKeys.clear(); });
   }
 
   function start() {

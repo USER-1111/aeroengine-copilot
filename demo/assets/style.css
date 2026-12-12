@@ -966,6 +966,7 @@ input[type="range"]::-moz-range-thumb {
 }
 .foot-tools > .foot-btn { border-left: 1px solid var(--line); }
 .foot-btn:hover { color: #eaf8ff; }
+.foot-btn.on { color: #7ce2ff; background: rgba(66, 200, 255, 0.14); }
 
 .temp-legend {
   display: flex; align-items: center; gap: 6px;
