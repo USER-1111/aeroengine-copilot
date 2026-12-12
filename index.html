@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>航发智擎 · 涡扇发动机交互式教学演示</title>
+<link rel="stylesheet" href="assets/style.css">
+<link rel="stylesheet" href="assets/llm.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="17" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".45"/><circle cx="20" cy="20" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M20 5v8M20 27v8M5 20h8M27 20h8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="20" cy="20" r="3.2" fill="currentColor"/></svg>
+    </div>
+    <div class="brand-text">
+      <h1>航发智擎 <span>AeroEngine Copilot</span></h1>
+      <p>航空推进系统交互式教学演示</p>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <span class="pill pill-track">赛道一 · 智汇创想</span>
+    <span class="pill pill-live"><i></i>本地运行 · 无外部 API</span>
+    <button class="engine-picker" type="button" id="openEngineLibrary" aria-haspopup="dialog">发动机模型库 ↗</button>
+  </div>
+</header>
+<dialog id="engineLibrary" aria-labelledby="engineLibraryTitle">
+  <header><h2 id="engineLibraryTitle">发动机模型库</h2>
+    <form method="dialog"><button aria-label="关闭模型库" autofocus>关闭</button></form>
+  </header>
+  <ul id="engineEntries"></ul>
+</dialog>
+
+<main class="layout">
+
+  <section class="left">
+    <div class="stage" id="stage">
+      <div class="stage-head">
+        <div>
+          <h2 id="stageTitle">双轴分开排气涡扇 · 剖视</h2>
+          <p class="muted" id="stageSubtitle">5 个部件可点击 · 拖动剖切面看内部</p>
+          <span class="shock-legend" id="shockLegend" hidden>尾喷激波环 · 教学示意</span>
+        </div>
+        <div class="part-chips" id="partChips"></div>
+      </div>
+
+      <div id="viewport"></div>
+
+      <div class="stage-foot">
+        <div class="foot-tools">
+          <label class="cutaway" id="cutawayControl">
+            <span>剖切</span>
+            <input id="cutaway" type="range" min="0" max="1" step="0.01" value="0.34">
+          </label>
+          <label class="cutaway">
+            <span>爆炸</span>
+            <input id="explode" type="range" min="0" max="1" step="0.01" value="0">
+          </label>
+          <label class="cutaway flow-toggle" id="flowControl">
+            <input id="flowOn" type="checkbox" checked>
+            <span>气流</span>
+          </label>
+          <label class="cutaway flow-toggle" id="soundControl">
+            <input id="soundOn" type="checkbox" title="发动机声音（默认关，音量很低）">
+            <span>声音</span>
+          </label>
+          <label class="cutaway flow-toggle" id="voiceControl">
+            <input id="voiceOn" type="checkbox" title="讲解配音（浏览器语音合成，默认关）">
+            <span>配音</span>
+          </label>
+          <button id="camHome" class="foot-btn" type="button" title="回到整机全景（快捷键 R）">⤢ 归位</button>
+          <button id="camMode" class="foot-btn" type="button" aria-pressed="false" title="切换镜头模式：绕轨展示 / 自由漫游（WASD + 鼠标转向）">◎ 绕轨</button>
+          <label class="cutaway flow-toggle">
+            <input id="shellOn" type="checkbox" checked title="显示短舱、机匣与尾喷管外壁">
+            <span>外壳</span>
+          </label>
+        </div>
+        <div class="foot-side">
+          <div class="temp-legend" id="tempLegend">
+            <span>200°C</span><i></i><span>950°C</span><i></i><span>1700°C</span>
+            <em>示意图，非实测温度场</em>
+          </div>
+          <div class="hint" id="camHint">拖拽旋转 · 滚轮缩放 · 点击部件 · 双击归位</div>
+        </div>
+      </div>
+
+      <div class="part-card" id="partCard" hidden>
+        <button class="close" id="partClose" aria-label="关闭">×</button>
+        <h3 id="pcName"></h3>
+        <div class="muted" id="pcNarrationStatus" role="status"></div>
+        <div id="pcDesc" class="pc-description"></div>
+        <p class="pc-condition" id="pcFanCondition" hidden></p>
+        <dl class="pc-metrics" id="pcMetrics"></dl>
+      </div>
+
+      <div class="stage-loading" id="stageLoading">正在构建发动机模型…</div>
+
+      <!-- 状态播报窗（B5）：C/D 调 window.AERO_NARRATOR.render() 往里填，本文件不写内容 -->
+      <div class="narrator" id="narrator" hidden>
+        <div class="narrator-head">
+          <span class="narrator-title">此刻的发动机</span>
+          <button id="narratorAsk" type="button">让 AI 讲一下</button>
+          <button id="narratorClose" type="button" aria-label="收起">×</button>
+        </div>
+        <div class="narrator-body" id="narratorBody"><span class="muted">（等待状态…）</span></div>
+        <div class="narrator-foot" id="narratorSrc">本地讲解 · 数字来自仿真</div>
+      </div>
+      <!-- 分步讲解：字幕 + 控制条（B 负责，由 assets/teaching_ui.js 驱动） -->
+      <div class="teach-window" id="teachWindow">
+        <div class="teach-sub" id="teachSub" hidden>
+          <h4 id="teachTitle"></h4>
+          <p id="teachText"></p>
+          <div class="teach-progress"><i id="teachProg"></i></div>
+        </div>
+
+        <div class="teach-bar" id="teachBar">
+          <span class="teach-grip" id="teachGrip" tabindex="0" role="group"
+            aria-label="移动讲解窗口，方向键移动，Home 键归位" title="拖动讲解窗口">⠿</span>
+          <button id="teachStart" class="primary">▶ 开始讲解</button>
+          <button id="teachPrev" disabled>上一步</button>
+          <button id="teachNext" disabled>下一步</button>
+          <button id="teachExit" disabled>退出</button>
+          <span class="teach-step" id="teachStep"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="charts" id="teachingCharts">
+      <article class="chart-card" data-series="thrust">
+        <header><h3>推力</h3><span>kN</span></header>
+        <canvas data-chart="thrust"></canvas>
+      </article>
+      <article class="chart-card" data-series="egt">
+        <header><h3>排气温度 EGT</h3><span>°C · 红线 950</span></header>
+        <canvas data-chart="egt"></canvas>
+      </article>
+      <article class="chart-card" data-series="sfc">
+        <header><h3>耗油率 SFC</h3><span>kg/(kN·h)</span></header>
+        <canvas data-chart="sfc"></canvas>
+      </article>
+      <article class="chart-card" data-series="sm">
+        <header><h3>喘振裕度</h3><span>% · 黄线 10</span></header>
+        <canvas data-chart="sm"></canvas>
+      </article>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <section class="chat" id="engineAssistant">
+      <header class="panel-head">
+        <div>
+          <h2>发动机助手</h2>
+          <p class="muted" id="assistantSubtitle">知识库 + 工具调用 · 数字只从仿真取</p>
+        </div>
+        <span class="dot"></span>
+      </header>
+
+      <div class="messages" id="messages"></div>
+
+      <div class="quick" id="quick">
+        <button>鸟击会怎样？</button>
+        <button>推力是怎么来的？</button>
+        <button>EGT 为什么升高？</button>
+        <button>喘振裕度是什么？</button>
+      </div>
+      <div class="quick" id="cruiseQuick" hidden>
+        <button type="button">讲一下当前巡航工况</button>
+        <button type="button">对比桨径 110% 时的轴功率</button>
+      </div>
+
+      <form class="composer" id="composer">
+        <input id="ask" autocomplete="off" placeholder="问一句，发动机就动给你看…">
+        <button type="submit" aria-label="发送">发送</button>
+      </form>
+    </section>
+
+    <div class="panel-divider" id="panelDivider" role="separator" aria-orientation="horizontal"
+         aria-label="调整发动机助手和工况台高度" aria-controls="engineAssistant operatingControls"
+         tabindex="0" title="上下拖动调整高度，也可使用方向键"></div>
+
+    <section class="controls" id="operatingControls">
+      <div class="panel-head compact">
+        <h2 id="controlsTitle">工况台</h2>
+        <div class="seg" id="modelSeg">
+          <button data-model="surrogate" class="on">代理模型</button>
+          <button data-model="cycle">0D 循环</button>
+        </div>
+      </div>
+
+      <div class="controls-scroll" role="region" aria-labelledby="controlsTitle" tabindex="0">
+      <div class="readouts" aria-live="polite">
+        <div data-metric="thrust"><span id="thrustLabel">推力</span><b id="oF">–</b><i>kN</i><em class="delta" id="dF"></em></div>
+        <div id="referenceFlowReadout" hidden><span>整机入口流量</span><b id="oInletFlow">–</b><i>kg/s</i></div>
+        <div data-teaching-readout data-metric="egt"><span>排气 EGT</span><b id="oEgt">–</b><i>°C</i><em class="delta" id="dEgt"></em></div>
+        <div data-teaching-readout data-metric="sfc"><span>耗油 SFC</span><b id="oSfc">–</b><i>kg/kN·h</i><em class="delta" id="dSfc"></em></div>
+        <div data-teaching-readout data-metric="sm"><span>喘振裕度</span><b id="oSm">–</b><i>%</i><em class="delta" id="dSm"></em></div>
+        <div data-jet-readout hidden><span>总压比 OPR</span><b id="jetOpr">–</b><i>:1</i></div>
+        <div data-cruise-readout hidden><span>所需轴功率</span><b id="requiredPower">–</b><i>kW</i></div>
+        <div data-cruise-readout hidden><span>轴功率余量</span><b id="powerReserve">–</b><i>kW</i></div>
+      </div>
+      <section id="jetControls" hidden aria-label="多构型喷气发动机工况">
+        <div class="sliders">
+          <label for="jetN1">
+            <span>油门 N1 <output id="jetN1Value" for="jetN1"></output></span>
+            <input type="range" step="1" id="jetN1">
+          </label>
+          <label for="jetH">
+            <span>高度 H <output id="jetHValue" for="jetH"></output></span>
+            <input type="range" step="200" id="jetH">
+          </label>
+          <label for="jetMa">
+            <span>马赫数 Ma <output id="jetMaValue" for="jetMa"></output></span>
+            <input type="range" step="0.02" id="jetMa">
+          </label>
+          <label for="jetT4" id="jetT4Wrap">
+            <span>涡轮前温度 T4 <output id="jetT4Value" for="jetT4"></output></span>
+            <input type="range" step="10" id="jetT4">
+          </label>
+          <label for="jetAb" id="jetAbWrap" hidden>
+            <span>加力燃烧室 AB <output id="jetAbValue" for="jetAb"></output></span>
+            <input type="range" min="0" max="100" step="5" id="jetAb" value="0">
+          </label>
+        </div>
+        <div class="presets">
+          <button type="button" id="jetPresetIdle">地面慢车</button>
+          <button type="button" id="jetPresetCruise">巡航</button>
+          <button type="button" id="jetPresetTakeoff">起飞</button>
+          <button type="button" id="jetReset">恢复默认</button>
+        </div>
+        <p id="jetMeta" class="muted" style="margin:6px 0 4px;font-size:12px;"></p>
+        <p id="jetAlert" role="status" hidden style="margin:4px 0 6px;font-size:12px;color:#ff9b6a;"></p>
+        <details class="bench">
+          <summary>计算方法与参数来源</summary>
+          <p id="jetAssumption"></p>
+          <p>采用 0D 稳态布雷顿循环与标准大气 ISA（含 11 km 对流层顶及超声速进气道总压恢复系数 MIL-E-5008B），用于展示不同构型发动机在涵道比、压比、加力与马赫数包线上的量级差异。</p>
+          <p><a id="jetSource" target="_blank" rel="noopener"></a> · <a href="https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/engines/" target="_blank" rel="noopener">NASA Glenn 航空推进原理</a></p>
+        </details>
+      </section>
+      <section id="cruiseControls" hidden aria-label="螺旋桨巡航工况">
+        <div class="sliders">
+          <label for="cruiseSpeed">
+            <span>真空速 <output id="speedValue" for="cruiseSpeed"></output></span>
+            <input type="range" step="1" id="cruiseSpeed">
+          </label>
+          <label for="propEfficiency">
+            <span>基准桨效率 <output id="efficiencyValue" for="propEfficiency"></output></span>
+            <input type="range" min="60" max="90" step="1" id="propEfficiency">
+          </label>
+          <label for="thrustDemand">
+            <span>单台目标推力 <output id="demandValue" for="thrustDemand"></output></span>
+            <input type="range" min="0" id="thrustDemand">
+          </label>
+        </div>
+        <p id="cruiseVerdict" role="status"></p>
+        <button id="cruiseReset" type="button" class="engine-picker">恢复参考条件</button>
+        <details class="bench" id="propellerLab">
+          <summary>几何实验 · 螺旋桨直径</summary>
+          <div class="sliders">
+            <label for="propDiameter">
+              <span>桨径 <output id="propDiameterValue" for="propDiameter"></output></span>
+              <input type="range" step="1" id="propDiameter">
+            </label>
+          </div>
+          <button type="button" id="propDiameterExample">示例：桨径 +10%</button>
+          <button type="button" id="propDiameterReset">恢复基准桨径</button>
+          <p>金色圆环表示基准桨盘。固定真空速和目标推力，比较不同桨径的轴功率需求。</p>
+          <output id="propDiameterComparison" class="bench-out geometry-output" for="propDiameter"></output>
+        </details>
+        <details class="bench">
+          <summary>计算方法与参数来源</summary>
+          <p id="cruiseAssumption"></p>
+          <p>采用定常轴向动量模型，以基准桨效率校准桨盘功率。桨径改变桨盘面积和诱导速度，参考高度下的空气密度保持固定。模型用于展示诱导功率趋势。</p>
+          <p>桨径、效率与目标推力为教学设定，叶尖压缩性、噪声、桨叶载荷及安装间隙未纳入计算。</p>
+          <p><a id="cruiseSource"></a> · <a href="https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/propeller-thrust/">NASA Glenn 螺旋桨动量关系</a></p>
+        </details>
+      </section>
+      <div class="sliders" id="teachingSliders">
+        <label>
+          <span>油门 N1 <b id="vN1">85%</b></span>
+          <input id="n1" type="range" min="20" max="100" step="0.2" value="85">
+        </label>
+        <label>
+          <span>高度 H <b id="vH">0 m</b></span>
+          <input id="h" type="range" min="0" max="11000" step="25" value="0">
+        </label>
+        <label>
+          <span>马赫数 Ma <b id="vMa">0.25</b></span>
+          <input id="ma" type="range" min="0" max="0.85" step="0.005" value="0.25">
+        </label>
+        <label>
+          <span>涡轮前温度 T4 <b id="vT4">1880 K</b></span>
+          <input id="t4" type="range" min="1600" max="1950" step="1" value="1880">
+        </label>
+      </div>
+
+      <div class="reference-condition" id="referenceCondition" hidden>
+        <strong>标准巡航 · pyCycle 参考涡扇</strong>
+        <span>高度 35,000 ft（10,668 m） · Ma 0.80 · T4 1,587 K</span>
+        <button type="button" id="exitNozzleReference">回到教学工况</button>
+      </div>
+
+      <div class="presets" id="enginePresets">
+        <button data-preset="idle">慢车</button>
+        <button data-preset="cruise">巡航</button>
+        <button data-preset="takeoff">起飞</button>
+        <button data-preset="bird" class="danger">注入鸟击</button>
+        <button data-preset="reset">复位</button>
+      </div>
+
+      <details id="geometryLab" class="bench">
+        <summary>几何实验</summary>
+        <div class="sliders">
+          <label for="fanDiameter">
+            <span>风扇直径 <output id="fanDiameterValue" for="fanDiameter">1.00×</output></span>
+            <input id="fanDiameter" type="range" min="0.90" max="1.10" step="0.01" value="1">
+          </label>
+        </div>
+        <div>
+          <button id="fanExample" type="button">示例：直径 +8%</button>
+          <button id="fanRestore" type="button">恢复直径</button>
+        </div>
+        <p>金色圆环表示基准直径。使用同一 0D 循环比较两个尺寸，固定当前工况、涵道比和部件效率。</p>
+        <output id="fanComparison" class="bench-out geometry-output" for="fanDiameter"></output>
+        <div class="sliders">
+          <label for="ductLength">
+            <span>连接流道长度 <output id="ductLengthValue" for="ductLength">1.00 m</output></span>
+            <input id="ductLength" type="range" min="0.50" max="2" step="0.01" value="1">
+          </label>
+        </div>
+        <div class="duct-diagram" aria-hidden="true">
+          <div class="duct-reference"></div>
+          <div id="ductSpan" class="duct-span"></div>
+        </div>
+        <button id="ductRestore" type="button">恢复流道长度</button>
+        <p>青色 3D 流道为独立教学示意，金色圆环标记基准出口。滑杆移动出口，展示固定截面与入口条件下的局部压降。</p>
+        <output id="ductLoss" class="bench-out geometry-output" for="ductLength"></output>
+        <h3 class="geometry-subhead">外涵喷口面积 · 参考涡扇</h3>
+        <p id="nozzleConditionStatus" role="status">此实验需先进入标准巡航工况。</p>
+        <button id="nozzleStandard" type="button">切换到标准巡航</button>
+        <div class="sliders">
+          <label for="nozzleArea">
+            <span>外涵喷口喉道面积 <output id="nozzleAreaValue" for="nozzleArea">100.0%</output></span>
+            <input id="nozzleArea" type="range" min="98" max="102" step="0.1" value="100" aria-describedby="nozzleConditionStatus" disabled>
+          </label>
+        </div>
+        <button id="nozzleRestore" type="button" disabled>恢复喷口面积</button>
+        <div id="nozzleSection" class="nozzle-section" hidden>
+          <div class="nozzle-diagram" aria-hidden="true">
+            <span class="nozzle-current" id="nozzleOutline"></span>
+            <span class="nozzle-base"></span>
+            <span class="nozzle-core"></span>
+          </div>
+          <span>喉道截面 · 金色基准 / 青色当前 · 半径差放大 12 倍</span>
+        </div>
+        <output id="nozzleComparison" class="bench-out geometry-output" for="nozzleArea"></output>
+        <p>样本范围 98%–102%。4 个留出点相对参考求解的最大误差：净推力 0.0062%，入口流量 0.0021%。</p>
+      </details>
+      <div class="bench" id="engineBenchmark">
+        <button id="benchBtn">测一下：循环 vs 代理</button>
+        <div class="bench-out" id="benchOut">点一下，现场测单点耗时与加速比</div>
+      </div>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<footer class="foot">
+  <span>教学演示量级 · 非真实型号数据 · 公开资料与自建几何</span>
+  <span id="modelFooter">代理模型：离线拟合 · 误差已标注 · 断网可用</span>
+</footer>
+
+<script src="vendor/three.min.js"></script>
+<script src="assets/surrogate.js"></script>
+<script src="assets/sim.js"></script>
+<script src="assets/airflow.js"></script>
+<script src="assets/sound.js"></script>
+  <script src="assets/voice.js"></script>
+<script src="assets/kb.js"></script>
+<script src="assets/teaching_script.js"></script>
+<script src="assets/audio/manifest.js"></script>
+<script src="assets/tools.js"></script>
+<script src="assets/router.js"></script>
+<script src="assets/nozzle_reference.js"></script>
+<script src="assets/cruise_models.js"></script>
+<script src="assets/cruise_geometry.js"></script>
+<script src="assets/cruise_ui.js"></script>
+<script src="assets/jet_models.js"></script>
+<script src="assets/jet_geometry.js"></script>
+<script src="assets/jet_ui.js"></script>
+<script src="assets/app.js"></script>
+<script src="assets/teaching_ui.js"></script>
+<script src="assets/md.js"></script>
+<script src="assets/narrator.js"></script>
+<script src="assets/llm.js"></script>
+<script src="assets/panel_resize.js"></script>
+<script src="assets/engine_library.js"></script>
+</body>
+</html>
