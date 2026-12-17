@@ -1,0 +1,5 @@
+case_id,source,altitude_ft,mach,t4_degR,candidates_pct,min_thrust_kN,feasible_pct,best_pct,status
+T01,issue40,35000,0.80,2857,98|99|100|101|102,26.20,98|99|100,100,optimal
+T02,issue40,35000,0.80,2857,98|99|100|101|102,26.30,98,98,optimal
+T03,issue40,35000,0.80,2857,98|99|100|101|102,27.00,,,infeasible
+T04,pr41,35000,0.80,2857,98|99|100|101|102,26.28,98|99,99,optimal
