@@ -1,0 +1,58 @@
+{
+  "n_train": 693,
+  "n_holdout": 507,
+  "n_unseen_geom": 357,
+  "n_unseen_alt": 209,
+  "models": {
+    "poly_deg2": {
+      "label": "二次多项式响应面",
+      "train_samples": 693,
+      "train_seconds": 0.01702822800143622,
+      "thrust_rmse_kN": 1.2704905472785057,
+      "thrust_max_rel_err_pct": 67.00991497163706,
+      "egt_rmse_C": 2.7827449465223792,
+      "egt_redline_flip_rate_pct": 0.0,
+      "infer_100_pts_ms": 1.7237357666696578
+    },
+    "poly_deg3": {
+      "label": "三次多项式响应面",
+      "train_samples": 693,
+      "train_seconds": 0.014576716999727068,
+      "thrust_rmse_kN": 0.500597828372895,
+      "thrust_max_rel_err_pct": 16.02627016276178,
+      "egt_rmse_C": 2.5280313150865106,
+      "egt_redline_flip_rate_pct": 0.0,
+      "infer_100_pts_ms": 1.6424280333012575
+    },
+    "gbdt": {
+      "label": "梯度提升树 (HistGBDT)",
+      "train_samples": 693,
+      "train_seconds": 0.755537203996937,
+      "thrust_rmse_kN": 4.000436271683863,
+      "thrust_max_rel_err_pct": 59.859857328849074,
+      "egt_rmse_C": 20.67623494987269,
+      "egt_redline_flip_rate_pct": 0.19723865877712032,
+      "infer_100_pts_ms": 10.168802900079754
+    },
+    "mlp_64x64": {
+      "label": "多层感知机 (MLP 64×64)",
+      "train_samples": 693,
+      "train_seconds": 84.41144246100157,
+      "thrust_rmse_kN": 0.5110674705790598,
+      "thrust_max_rel_err_pct": 14.010365761302124,
+      "egt_rmse_C": 1.2997913817359268,
+      "egt_redline_flip_rate_pct": 0.19723865877712032,
+      "infer_100_pts_ms": 1.4091972666695558
+    },
+    "gpr_matern": {
+      "label": "高斯过程 (GPR Matérn)",
+      "train_samples": 350,
+      "train_seconds": 9.35915092399955,
+      "thrust_rmse_kN": 0.32507857716744565,
+      "thrust_max_rel_err_pct": 10.439021728724185,
+      "egt_rmse_C": 2.509975258694309,
+      "egt_redline_flip_rate_pct": 0.0,
+      "infer_100_pts_ms": 2.75603436663611
+    }
+  }
+}
